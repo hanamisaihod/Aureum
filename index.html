@@ -614,7 +614,14 @@
             <!-- VIEW: CONSTELLATION — FULL-VIEWPORT RADIAL SKILL CIRCLE -->
             <div id="view-constellation" class="hidden">
                 <div id="constellation-viewport" class="constellation-viewport" aria-label="Constellation canvas">
+                    <!-- ATMOSPHERE — drifting star dust, fixed to the viewport -->
+                    <div id="constellation-atmosphere" class="constellation-atmosphere" aria-hidden="true">
+                        <span class="constellation-dust is-far"></span>
+                        <span class="constellation-dust is-mid"></span>
+                        <span class="constellation-dust is-near"></span>
+                    </div>
                     <div id="constellation-stage" class="constellation-stage">
+                        <div id="constellation-nebula" class="constellation-nebula" aria-hidden="true"></div>
                         <svg id="constellation-orbits" class="constellation-orbits" aria-hidden="true" focusable="false"></svg>
                         <svg id="constellation-edges" class="constellation-edges" aria-hidden="true" focusable="false"></svg>
                         <div id="constellation-nodes" class="constellation-nodes"></div>

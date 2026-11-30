@@ -973,6 +973,88 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 }
 .constellation-viewport.is-panning { cursor: grabbing; }
 
+/* Atmospheric plane — drifting star dust behind everything ------------------ */
+.constellation-atmosphere {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+}
+.constellation-dust {
+    position: absolute;
+    inset: -30%;
+    display: block;
+    background-repeat: repeat;
+    will-change: transform;
+    pointer-events: none;
+}
+.constellation-dust.is-far {
+    opacity: 0.55;
+    background-image:
+        radial-gradient(1px 1px at 24px 38px, rgba(226, 232, 240, 0.55) 50%, transparent 51%),
+        radial-gradient(1px 1px at 132px 96px, rgba(148, 163, 184, 0.4) 50%, transparent 51%),
+        radial-gradient(1px 1px at 208px 176px, rgba(226, 232, 240, 0.32) 50%, transparent 51%);
+    background-size: 260px 260px;
+    animation: constellationDriftFar 210s linear infinite;
+}
+.constellation-dust.is-mid {
+    opacity: 0.42;
+    background-image:
+        radial-gradient(1.4px 1.4px at 60px 40px, rgba(203, 213, 225, 0.5) 50%, transparent 51%),
+        radial-gradient(1px 1px at 260px 210px, rgba(148, 163, 184, 0.45) 50%, transparent 51%),
+        radial-gradient(1.2px 1.2px at 150px 320px, rgba(226, 232, 240, 0.35) 50%, transparent 51%);
+    background-size: 420px 420px;
+    animation: constellationDriftMid 320s linear infinite;
+}
+.constellation-dust.is-near {
+    opacity: 0.3;
+    background-image:
+        radial-gradient(2.5px 2.5px at 90px 140px, rgba(245, 158, 11, 0.28) 50%, transparent 51%),
+        radial-gradient(2px 2px at 340px 60px, rgba(56, 189, 248, 0.24) 50%, transparent 51%),
+        radial-gradient(2.5px 2.5px at 240px 380px, rgba(226, 232, 240, 0.2) 50%, transparent 51%);
+    background-size: 560px 560px;
+    filter: blur(0.6px);
+    animation: constellationDriftNear 420s linear infinite;
+}
+@keyframes constellationDriftFar {
+    from { transform: translate3d(0, 0, 0); }
+    to { transform: translate3d(-260px, 260px, 0); }
+}
+@keyframes constellationDriftMid {
+    from { transform: translate3d(0, 0, 0); }
+    to { transform: translate3d(420px, 420px, 0); }
+}
+@keyframes constellationDriftNear {
+    from { transform: translate3d(0, 0, 0); }
+    to { transform: translate3d(-560px, 560px, 0); }
+}
+
+/* Core nebula glow — welded to the stage origin, pans and zooms with it ------ */
+.constellation-nebula {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 0;
+    width: 1180px;
+    height: 1180px;
+    margin: 0;
+    border-radius: 9999px;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    opacity: 0;
+    background:
+        radial-gradient(circle, rgba(245, 158, 11, 0.12) 0%, rgba(245, 158, 11, 0.05) 26%, transparent 62%),
+        radial-gradient(circle at 50% 50%, rgba(56, 189, 248, 0.07) 0%, transparent 55%);
+    filter: blur(8px);
+    transition: opacity 0.6s ease;
+}
+.constellation-nebula.is-visible { opacity: 1; animation: constellationNebulaBreathe 18s ease-in-out infinite; }
+@keyframes constellationNebulaBreathe {
+    0%, 100% { opacity: 0.82; }
+    50% { opacity: 1; }
+}
+
 .constellation-stage {
     position: absolute;
     left: 0;
@@ -1003,16 +1085,56 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     stroke-width: 1;
     vector-effect: non-scaling-stroke;
 }
+.constellation-orbit-subring {
+    fill: none;
+    stroke: rgba(148, 163, 184, 0.09);
+    stroke-width: 1;
+    stroke-dasharray: 2 9;
+    vector-effect: non-scaling-stroke;
+}
+.constellation-orbit-tick {
+    stroke: rgba(148, 163, 184, 0.2);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+.constellation-orbit-tick.is-cardinal { stroke: rgba(226, 232, 240, 0.34); }
+.constellation-orbit-cardinal {
+    fill: rgba(148, 163, 184, 0.42);
+    font-size: 8px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    pointer-events: none;
+}
 .constellation-edge {
     stroke: rgba(148, 163, 184, 0.34);
     stroke-width: 1.5;
     stroke-linecap: round;
     transition: stroke 0.3s ease, filter 0.3s ease;
 }
+.constellation-edge.is-warm {
+    stroke: rgba(252, 211, 77, 0.46);
+    stroke-width: 1.6;
+}
 .constellation-edge.is-keystone {
     stroke: rgba(252, 211, 77, 0.8);
     stroke-width: 2;
     filter: drop-shadow(0 0 5px rgba(252, 211, 77, 0.45));
+}
+
+/* Neural energy pulses — native SVG motion along the exact connector path --- */
+.constellation-pulse {
+    pointer-events: none;
+    opacity: 0.7;
+}
+.constellation-pulse.is-cool {
+    fill: #7dd3fc;
+    filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.75));
+}
+.constellation-pulse.is-warm {
+    fill: #fcd34d;
+    opacity: 0.92;
+    filter: drop-shadow(0 0 6px rgba(252, 211, 77, 0.85));
 }
 
 
@@ -1607,6 +1729,25 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     border: 1px solid rgba(51, 65, 85, 0.9);
 }
 .constellation-stepback-select:focus { outline: none; border-color: var(--accent-primary); }
+.constellation-select {
+    width: 100%;
+    padding: 0.6rem 0.75rem;
+    border-radius: 0.7rem;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: #e2e8f0;
+    background: rgba(2, 6, 23, 0.62);
+    border: 1px solid rgba(51, 65, 85, 0.9);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.constellation-select:hover { border-color: rgba(100, 116, 139, 0.75); }
+.constellation-select:focus { outline: none; border-color: var(--accent-primary); box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.12); }
+.constellation-confirm-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin-top: 0.85rem;
+}
 .constellation-modal-footer {
     display: flex;
     align-items: center;
@@ -1857,7 +1998,9 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     .constellation-nav-reveal,
     .constellation-node.is-pinned,
     .constellation-node.is-promoted,
-    .constellation-advance-prompt {
+    .constellation-advance-prompt,
+    .constellation-dust,
+    .constellation-nebula {
         animation: none !important;
     }
     .constellation-stage.is-animating,
@@ -1865,5 +2008,7 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     .constellation-drawer-backdrop {
         transition-duration: 0.01ms !important;
     }
+    /* Neural pulses stay in the DOM but never animate. */
+    .constellation-pulse { display: none !important; }
 }
 

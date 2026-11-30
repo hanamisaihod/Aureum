@@ -17,6 +17,9 @@ const {
     constellationEdgeLine,
     constellationBuildEdges,
     constellationCollectDescendantIds,
+    constellationGetDescendantIds,
+    constellationParentCandidates,
+    constellationPulseSpecs,
     constellationPlanNodeDelete,
     constellationPlanDomainDelete,
     constellationNodeMatches,
@@ -249,6 +252,74 @@ test('plans domain deletion by collecting every node in that domain', () => {
     const nodes = [node('a'), node('b'), node('c', null, { domainId: 'domain_b' })];
     assert.deepEqual(constellationPlanDomainDelete(nodes, 'domain_a').sort(), ['a', 'b']);
     assert.deepEqual(constellationPlanDomainDelete(nodes, 'domain_b'), ['c']);
+});
+
+test('guards re-parenting with a self-inclusive descendant set', () => {
+    const nodes = [node('root'), node('t1', 'root'), node('t2', 't1'), node('t3', 't2')];
+    const blocked = constellationGetDescendantIds('t1', nodes);
+    assert.deepEqual([...blocked].sort(), ['t1', 't2', 't3']);
+    assert.equal(blocked.has('root'), false);
+
+    // Corrupt loop terminates instead of recursing forever.
+    const cyclic = [node('x', 'y'), node('y', 'x')];
+    assert.deepEqual([...constellationGetDescendantIds('x', cyclic)].sort(), ['x', 'y']);
+});
+
+test('parent candidates stay inside the domain and never offer a descendant', () => {
+    const nodes = [
+        node('t1a', null, { stage: 1, title: 'Alpha' }),
+        node('t1b', null, { stage: 1, title: 'Beta' }),
+        node('t2', 't1a', { stage: 2, title: 'Child' }),
+        node('t3', 't2', { stage: 3, title: 'Grandchild' }),
+        node('other', null, { domainId: 'domain_b', title: 'Foreign' })
+    ];
+    const candidates = constellationParentCandidates(nodes, 't1a').map(entry => entry.id);
+    assert.deepEqual(candidates, ['t1b'], 'self, descendants and other domains are excluded');
+
+    const forLeaf = constellationParentCandidates(nodes, 't3').map(entry => entry.id);
+    assert.deepEqual(forLeaf.sort(), ['t1a', 't1b', 't2']);
+    assert.deepEqual(constellationParentCandidates(nodes, 'missing'), []);
+});
+
+test('delete plans honour an explicit target parent and refuse descendants', () => {
+    const nodes = [node('root'), node('t1a', 'root'), node('t1b', 'root'), node('t2', 't1a'), node('t3', 't2')];
+
+    const siblingTarget = constellationPlanNodeDelete(nodes, 't1a', 'reparent', 't1b');
+    assert.equal(siblingTarget.reparentTo, 't1b');
+    assert.deepEqual(siblingTarget.updateIds, ['t2']);
+    assert.deepEqual(siblingTarget.deleteIds, ['t1a']);
+
+    const selfTarget = constellationPlanNodeDelete(nodes, 't1a', 'reparent', 't1a');
+    assert.equal(selfTarget.reparentTo, 'root', 'a self target falls back to the current parent');
+
+    const descendantTarget = constellationPlanNodeDelete(nodes, 't1a', 'reparent', 't3');
+    assert.equal(descendantTarget.reparentTo, 'root', 'a descendant target falls back to the current parent');
+
+    const rootTarget = constellationPlanNodeDelete(nodes, 't1a', 'reparent', '');
+    assert.equal(rootTarget.reparentTo, null, 'an empty target detaches the children to Center');
+
+    const branch = constellationPlanNodeDelete(nodes, 't2', 'branch');
+    assert.deepEqual(branch.deleteIds.sort(), ['t2', 't3']);
+});
+
+test('neural pulse specs are deterministic, varied and start mid-flight', () => {
+    const first = constellationPulseSpecs('node_abc');
+    const second = constellationPulseSpecs('node_abc');
+    assert.deepEqual(first, second, 'same child id always yields the same particles');
+    assert.ok(first.length >= 1 && first.length <= 2);
+
+    const ids = ['node_a', 'node_b', 'node_c', 'node_d', 'node_e', 'node_f'];
+    const sightings = ids.flatMap(id => constellationPulseSpecs(id));
+    const durations = new Set(sightings.map(spec => spec.dur));
+    assert.ok(durations.size > 1, 'travel durations vary per branch');
+
+    sightings.forEach(spec => {
+        assert.ok(spec.r >= 1.6 && spec.r <= 3.2, `radius in range (${spec.r})`);
+        assert.ok(spec.dur >= 2.8 && spec.dur <= 6.0, `duration in range (${spec.dur})`);
+        assert.ok(spec.begin < 0 && spec.begin >= -6.0, `negative start delay (${spec.begin})`);
+    });
+
+    assert.deepEqual(constellationPulseSpecs(''), constellationPulseSpecs(''), 'blank ids still parse');
 });
 
 test('computes progress counters and honours search + stage filters', () => {

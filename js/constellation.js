@@ -20,9 +20,9 @@ const CONSTELLATION_ACCENTS = Object.freeze(['gold', 'sky', 'emerald', 'rose', '
 const CONSTELLATION_MAX_PINNED = 2;
 const CONSTELLATION_CARD_WIDTH = 220;
 const CONSTELLATION_CARD_HEIGHT = 136;
-const CONSTELLATION_CORE_RADIUS = 150;   // inner core circle (multiple roots)
+const CONSTELLATION_CORE_RADIUS = 140;   // inner core ring (multiple roots)
 const CONSTELLATION_RING_BASE = 200;     // first orbital ring
-const CONSTELLATION_RING_GAP = 240;      // distance between concentric rings
+const CONSTELLATION_RING_GAP = 230;      // distance between concentric rings
 const CONSTELLATION_PADDING = 110;
 const CONSTELLATION_ZOOM_MIN = 0.5;
 const CONSTELLATION_ZOOM_MAX = 1.5;
@@ -419,11 +419,72 @@ function constellationCollectDescendantIds(nodes, nodeId) {
 }
 
 /**
- * Plans an atomic node delete.
- * - reparent: delete the node and re-attach direct children to its parent.
- * - branch:   delete the node plus every descendant.
+ * Cycle-proof re-parent guard: `nodeId` plus every descendant. A node's
+ * `parentId` may never be set to any id inside this set, so a branch can never
+ * be folded into itself. Cycle-safe: a corrupt loop terminates.
  */
-function constellationPlanNodeDelete(nodes, nodeId, mode = 'reparent') {
+function constellationGetDescendantIds(nodeId, allNodes) {
+    const blocked = new Set();
+    if (!nodeId) return blocked;
+    blocked.add(String(nodeId));
+    constellationCollectDescendantIds(allNodes, nodeId).forEach(id => blocked.add(id));
+    return blocked;
+}
+
+/**
+ * Valid re-parent targets: nodes in the same domain, never the node itself and
+ * never one of its descendants. Sorted by tier so the dropdown reads top-down.
+ */
+function constellationParentCandidates(nodes, nodeId) {
+    const list = Array.isArray(nodes) ? nodes : [];
+    const target = list.find(node => node && node.id === nodeId);
+    if (!target) return [];
+    const blocked = constellationGetDescendantIds(nodeId, list);
+    return list
+        .filter(node => node && node.id && !blocked.has(node.id) && node.domainId === target.domainId)
+        .sort((a, b) => (constellationNormalizeStage(a.stage) - constellationNormalizeStage(b.stage))
+            || String(a.title || '').localeCompare(String(b.title || '')));
+}
+
+/**
+ * Deterministic neural pulse geometry for one connector.
+ * Count, radius, duration and negative start delay all derive from the child id,
+ * so particles are already mid-flight on the very first frame and re-renders can
+ * never sync every pulse back to the parent card.
+ */
+function constellationPulseSpecs(childId) {
+    const hashOf = (seed) => {
+        let hash = 2166136261;
+        const text = String(seed == null ? '' : seed);
+        for (let index = 0; index < text.length; index += 1) {
+            hash ^= text.charCodeAt(index);
+            hash = Math.imul(hash, 16777619);
+        }
+        return hash >>> 0;
+    };
+    const base = hashOf(childId);
+    const count = 1 + (base % 2); // 1–2 pulses per connector
+    const specs = [];
+    for (let index = 0; index < count; index += 1) {
+        const hash = hashOf(`${childId}::${index}`);
+        const r = _constellationRound(1.6 + ((hash % 17) / 16) * 1.6);
+        const dur = _constellationRound(2.8 + (((hash >>> 8) % 33) / 10));
+        const rawDelay = _constellationRound(((hash >>> 16) % 59) / 10);
+        const begin = rawDelay > 0 ? -rawDelay : -0.6;
+        specs.push({ r, dur, begin });
+    }
+    return specs;
+}
+
+/**
+ * Plans an atomic node delete.
+ * - reparent: delete the node and re-attach direct children to a target node
+ *             (defaults to the node's own parent, or any explicitly chosen id).
+ * - branch:   delete the node plus every descendant.
+ * A target inside the deleted set is always refused, so nothing can be orphaned
+ * or attached to a node that is disappearing in the same batch.
+ */
+function constellationPlanNodeDelete(nodes, nodeId, mode = 'reparent', targetParentId) {
     const list = Array.isArray(nodes) ? nodes : [];
     const target = list.find(node => node && node.id === nodeId);
     if (!target) {
@@ -439,12 +500,24 @@ function constellationPlanNodeDelete(nodes, nodeId, mode = 'reparent') {
         };
     }
     const children = list.filter(node => node && node.parentId === nodeId && node.id !== nodeId);
+    // `undefined` means "inherit the node's own parent"; an explicit null/'' means
+    // the operator chose Center (Root) in the picker, so children detach.
+    const explicitTarget = targetParentId !== undefined;
+    const chosen = (typeof targetParentId === 'string' && targetParentId.trim()) ? targetParentId.trim() : null;
+    let reparentTo = explicitTarget ? chosen : (target.parentId || null);
+    if (reparentTo && (reparentTo === nodeId || constellationGetDescendantIds(nodeId, list).has(reparentTo))) {
+        reparentTo = target.parentId && target.parentId !== nodeId ? target.parentId : null;
+    }
+    if (reparentTo) {
+        const parent = list.find(node => node && node.id === reparentTo);
+        if (!parent || parent.domainId !== target.domainId) reparentTo = null;
+    }
     return {
         valid: true,
         mode: 'reparent',
         deleteIds: [nodeId],
         updateIds: children.map(child => child.id),
-        reparentTo: target.parentId || null
+        reparentTo
     };
 }
 
@@ -524,8 +597,10 @@ const constellationState = {
     promptResolver: null,
     confirmResolver: null,
     confirmOptions: [],
+    confirmSelect: false,
     resizeTimer: null,
     edgeObserver: null,
+    edgeSignature: '',
     observedEdgeTargets: []
 };
 
@@ -622,16 +697,17 @@ function _constellationLocalKeys(user) {
 }
 
 function _constellationEnsureActiveDomain() {
-    const keys = _constellationLocalKeys(_constellationUser());
-    let stored = null;
-    try { stored = localStorage.getItem(keys.active); } catch (e) {}
-    if (stored && constellationState.domains.some(domain => domain.id === stored)) {
-        constellationState.activeDomainId = stored;
-    }
-    if (constellationState.activeDomainId && constellationState.domains.some(domain => domain.id === constellationState.activeDomainId)) {
+    const domains = Array.isArray(constellationState.domains) ? constellationState.domains : [];
+    const has = (id) => Boolean(id) && domains.some(domain => domain.id === id);
+    // A live selection always wins; storage is only consulted when nothing valid
+    // is set (first load, or the active domain was just deleted).
+    if (has(constellationState.activeDomainId)) {
+        _constellationRememberActiveDomain();
         return;
     }
-    constellationState.activeDomainId = constellationState.domains.length ? constellationState.domains[0].id : null;
+    let stored = null;
+    try { stored = localStorage.getItem(_constellationLocalKeys(_constellationUser()).active); } catch (e) {}
+    constellationState.activeDomainId = has(stored) ? stored : (domains.length ? domains[0].id : null);
 }
 
 function _constellationRememberActiveDomain() {
@@ -1169,10 +1245,19 @@ function _constellationConfirm(options = {}) {
         if (!modal || !actions) { resolve(null); return; }
         constellationState.confirmResolver = resolve;
         constellationState.confirmOptions = Array.isArray(options.options) ? options.options : [];
+        constellationState.confirmSelect = Boolean(options.select);
         const title = $('constellation-confirm-title');
         const body = $('constellation-confirm-body');
         if (title) title.innerText = options.title || 'Are you sure?';
-        if (body) body.innerHTML = options.body || '';
+        // A single-line choice (e.g. the re-parent target) renders above the
+        // buttons and is read back on resolve — one modal, one decision.
+        const selectHtml = options.select
+            ? `<span class="constellation-confirm-field">
+                <span class="constellation-field-label">${escapeHtml(options.select.label || 'Target')}</span>
+                <select id="constellation-confirm-select" class="constellation-select">${options.select.html || ''}</select>
+               </span>`
+            : '';
+        if (body) body.innerHTML = `${options.body || ''}${selectHtml}`;
         actions.innerHTML = constellationState.confirmOptions.map((option, index) => {
             const tone = option.tone === 'danger' ? 'constellation-danger-btn' : (option.tone === 'ghost' ? 'constellation-ghost-btn' : 'constellation-primary-btn');
             return `<button type="button" onclick="constellationResolveConfirm(${index})" class="w-full text-left px-3.5 py-2.5 rounded-xl border transition-all ${tone}">
@@ -1188,9 +1273,14 @@ function _constellationConfirm(options = {}) {
 function constellationResolveConfirm(index) {
     const resolver = constellationState.confirmResolver;
     const option = constellationState.confirmOptions[index];
-    const value = option ? (option.value === undefined ? option.label : option.value) : null;
+    let value = option ? (option.value === undefined ? option.label : option.value) : null;
+    if (constellationState.confirmSelect && value !== null) {
+        const select = (typeof document !== 'undefined') ? document.getElementById('constellation-confirm-select') : null;
+        value = { choice: value, targetId: select && select.value ? select.value : null };
+    }
     constellationState.confirmResolver = null;
     constellationState.confirmOptions = [];
+    constellationState.confirmSelect = false;
     const modal = (typeof $ === 'function') ? $('constellation-confirm-modal') : null;
     if (modal) {
         modal.classList.add('hidden');
@@ -1232,15 +1322,47 @@ function closeConstellationImage(event) {
 // DOMAIN CRUD
 // ----------------------------------------------------------------------------
 
+/** Immediate pill highlight — repaints before the (heavier) canvas rebuild. */
+function _constellationHighlightDomainPill(domainId) {
+    const bar = (typeof $ === 'function') ? $('constellation-domain-pills') : null;
+    if (!bar || !bar.querySelectorAll) return;
+    bar.querySelectorAll('.constellation-domain-chip').forEach(chip => {
+        const pill = chip.querySelector('.constellation-domain-pill');
+        const isActive = Boolean(pill && pill.dataset.domainId === domainId);
+        chip.classList.toggle('is-active', isActive);
+        if (pill) pill.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+}
+
 function constellationSelectDomain(domainId, event) {
     if (event && event.stopPropagation) event.stopPropagation();
-    if (!_constellationDomainById(domainId)) return;
-    constellationState.activeDomainId = domainId;
-    constellationState.renderedDomainId = null;
-    constellationState.needsFit = true;
+    const domain = _constellationDomainById(domainId);
+    if (!domain) {
+        // Stale pill (domain vanished mid-click): repair the state and rebuild.
+        constellationState.activeDomainId = null;
+        _constellationEnsureActiveDomain();
+        renderConstellationView();
+        return;
+    }
+    const changed = constellationState.activeDomainId !== domainId;
+    if (changed) {
+        constellationState.activeDomainId = domainId;
+        constellationState.renderedDomainId = null;
+        // A deliberate switch always animates the camera to the new centre.
+        constellationState.needsFit = false;
+        // Strict isolation: a guide from the previous domain must never stay open.
+        const selected = _constellationFindNode(constellationState.selectedNodeId);
+        if (selected && selected.domainId !== domainId) {
+            constellationState.selectedNodeId = null;
+            constellationState.editDraft = null;
+            _constellationHideDrawer();
+        }
+    }
     _constellationRememberActiveDomain();
-    _constellationToggleDomainMenu(null, false);
+    _constellationHighlightDomainPill(domainId);
+    constellationToggleDomainMenu(null, false);
     renderConstellationView();
+    if (!changed) _constellationNextFrame(() => constellationCenterCamera(true));
 }
 
 function constellationToggleDomainMenu(event, force) {
@@ -1292,7 +1414,7 @@ async function constellationRenameDomain() {
     if (!_constellationCanEdit()) return;
     const domain = _constellationActiveDomain();
     if (!domain) return;
-    _constellationToggleDomainMenu(null, false);
+    constellationToggleDomainMenu(null, false);
     const name = await constellationPrompt({
         title: 'Rename Domain',
         label: 'Domain name',
@@ -1315,7 +1437,7 @@ async function constellationRequestDeleteDomain() {
     if (!_constellationCanEdit()) return;
     const domain = _constellationActiveDomain();
     if (!domain) return;
-    _constellationToggleDomainMenu(null, false);
+    constellationToggleDomainMenu(null, false);
     const nodeIds = constellationPlanDomainDelete(constellationState.nodes, domain.id);
     const choice = await _constellationConfirm({
         title: `Delete “${domain.name}”?`,
@@ -1465,36 +1587,56 @@ async function constellationTogglePin() {
 }
 
 
+/** Grouped `Center (Root)` + valid targets — shared by Edit Mode and Delete. */
+function _constellationParentSelectOptions(nodes, nodeId, selectedId) {
+    const candidates = constellationParentCandidates(nodes, nodeId);
+    const groups = new Map();
+    candidates.forEach(candidate => {
+        const stage = constellationNormalizeStage(candidate.stage);
+        if (!groups.has(stage)) groups.set(stage, []);
+        groups.get(stage).push(candidate);
+    });
+    const html = [`<option value=""${selectedId ? '' : ' selected'}>Center (Root)</option>`];
+    Array.from(groups.keys()).sort((a, b) => a - b).forEach(stage => {
+        html.push(`<optgroup label="${escapeHtml(constellationStageMeta(stage).name)}">`);
+        groups.get(stage).forEach(candidate => {
+            html.push(`<option value="${escapeHtml(candidate.id)}"${candidate.id === selectedId ? ' selected' : ''}>${escapeHtml(candidate.title)}</option>`);
+        });
+        html.push('</optgroup>');
+    });
+    return html.join('');
+}
+
 async function constellationRequestDeleteNode() {
     if (!_constellationCanEdit()) return;
     const node = _constellationFindNode(constellationState.selectedNodeId);
     if (!node) return;
 
-    const children = constellationState.nodes.filter(item => item.parentId === node.id);
-    let mode = 'reparent';
+    const children = constellationState.nodes.filter(item => item && item.parentId === node.id && item.id !== node.id && item.domainId === node.domainId);
+    let plan = null;
+
     if (children.length) {
         const descendants = constellationCollectDescendantIds(constellationState.nodes, node.id);
+        // Pre-select a same-tier sibling; otherwise the branch returns to Center.
+        const sibling = constellationState.nodes.find(item => item
+            && item.id !== node.id
+            && item.domainId === node.domainId
+            && (item.parentId || null) === (node.parentId || null));
         const result = await _constellationConfirm({
             title: `Delete “${node.title}”?`,
             body: `<strong class="text-slate-200">${children.length}</strong> child branch${children.length === 1 ? '' : 'es'} · ${descendants.length} total below`,
+            select: {
+                label: 'Re-assign children to',
+                html: _constellationParentSelectOptions(constellationState.nodes, node.id, sibling ? sibling.id : '')
+            },
             options: [
-                {
-                    value: 'reparent',
-                    label: 'Re-parent children',
-                    hint: `Attach to ${node.parentId ? 'parent' : 'root'}`,
-                    tone: 'primary'
-                },
-                {
-                    value: 'branch',
-                    label: 'Delete sub-branch',
-                    hint: `Remove ${descendants.length} descendant${descendants.length === 1 ? '' : 's'}`,
-                    tone: 'danger'
-                },
+                { value: 'reparent', label: 'Re-assign children', hint: 'Keep the branch', tone: 'primary' },
+                { value: 'branch', label: 'Delete entire branch', hint: `Remove ${descendants.length} descendant${descendants.length === 1 ? '' : 's'}`, tone: 'danger' },
                 { value: null, label: 'Cancel', tone: 'ghost' }
             ]
         });
         if (!result) return;
-        mode = result;
+        plan = constellationPlanNodeDelete(constellationState.nodes, node.id, result.choice, result.targetId);
     } else {
         const result = await _constellationConfirm({
             title: `Delete “${node.title}”?`,
@@ -1505,10 +1647,10 @@ async function constellationRequestDeleteNode() {
             ]
         });
         if (!result) return;
+        plan = constellationPlanNodeDelete(constellationState.nodes, node.id, 'reparent');
     }
 
-    const plan = constellationPlanNodeDelete(constellationState.nodes, node.id, mode);
-    if (!plan.valid) return;
+    if (!plan || !plan.valid) return;
     const stamp = new Date().toISOString();
     const deleted = new Set(plan.deleteIds);
     if (deleted.has(constellationState.selectedNodeId)) {
@@ -1525,16 +1667,21 @@ async function constellationRequestDeleteNode() {
     });
     _constellationPersistLocalCache();
     renderConstellationView();
+    if (plan.updateIds.length) {
+        _constellationNextFrame(() => {
+            plan.updateIds.forEach(id => _constellationFlashNode(id));
+        });
+    }
     const ok = await _constellationCommitNodePlan(plan);
     if (typeof playTone === 'function') playTone('delete');
 
     if (typeof showToast === 'function') {
-        const parentTitle = plan.reparentTo ? (_constellationFindNode(plan.reparentTo)?.title || 'root') : 'root';
+        const parentTitle = plan.reparentTo ? ((_constellationFindNode(plan.reparentTo) || {}).title || 'root') : 'root';
         const subtitle = plan.mode === 'branch'
             ? `${plan.deleteIds.length} removed${ok ? '' : ' locally'}`
             : plan.updateIds.length
                 ? `${plan.updateIds.length} re-attached → ${parentTitle}`
-                : '';
+                : `${plan.deleteIds.length} removed${ok ? '' : ' locally'}`;
         showToast({ title: '🗑 Deleted', subtitle, icon: '🗑', tier: 'bronze', duration: 2400 });
     }
 }
@@ -1597,7 +1744,10 @@ function _constellationOffsetInside(el, root) {
  * Rebuilds every parent → child connector from the *real* rendered card boxes.
  * Lines start and end at the exact centre of both cards and live behind the
  * cards (z-index 1 vs 2), so they exit every 360° angle cleanly, stay locked
- * dead-centre at 50%–150% zoom, and never drift while panning.
+ * dead-centre at 50%–150% zoom, and never drift while panning. Each connector
+ * also carries 1–2 neural energy pulses that ride the same path geometry with a
+ * negative start delay, so they are already mid-flight instead of snapping back
+ * to the parent every time the layer is redrawn.
  */
 function redrawConstellationEdges() {
     if (typeof document === 'undefined') return;
@@ -1608,41 +1758,87 @@ function redrawConstellationEdges() {
     // Both layers must live inside the same transformed stage or nothing lines up.
     if (svg.parentNode !== stageEl || nodesEl.parentNode !== stageEl) return;
 
-    while (svg.firstChild) svg.removeChild(svg.firstChild);
-
     const cardById = new Map();
     nodesEl.querySelectorAll('.constellation-node[data-node-id]').forEach(card => {
         const id = card.getAttribute('data-node-id');
         if (id) cardById.set(id, card);
     });
-    if (!cardById.size) return;
+    if (!cardById.size) {
+        constellationState.edgeSignature = '';
+        while (svg.firstChild) svg.removeChild(svg.firstChild);
+        return;
+    }
 
+    const activeDomainId = constellationState.activeDomainId;
     const nodeById = new Map();
     (constellationState.nodes || []).forEach(node => {
         if (node && node.id && !nodeById.has(node.id)) nodeById.set(node.id, node);
     });
 
-    const ownerDocument = svg.ownerDocument || document;
-    const fragment = ownerDocument.createDocumentFragment();
+    const edges = [];
     cardById.forEach((cardEl, nodeId) => {
         const node = nodeById.get(nodeId);
-        const parentId = node ? node.parentId : null;
-        if (!parentId) return;
+        if (!node) return;
+        // Strict isolation — a stray card from another domain can never draw.
+        if (activeDomainId && node.domainId !== activeDomainId) return;
+        const parentId = node.parentId;
+        if (!parentId || parentId === nodeId) return;
         const parentEl = cardById.get(parentId);
         const parentNode = nodeById.get(parentId);
         if (!parentEl || !parentNode) return;
+        if (activeDomainId && parentNode.domainId !== activeDomainId) return;
 
         const parentBox = _constellationOffsetInside(parentEl, stageEl);
         const childBox = _constellationOffsetInside(cardEl, stageEl);
-        const line = ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'line');
-        line.setAttribute('class', constellationNormalizeStage(parentNode.stage) >= 4
+        edges.push({
+            childId: nodeId,
+            childStage: constellationNormalizeStage(node.stage),
+            parentStage: constellationNormalizeStage(parentNode.stage),
+            x1: _constellationRound(parentBox.x + parentEl.offsetWidth / 2),
+            y1: _constellationRound(parentBox.y + parentEl.offsetHeight / 2),
+            x2: _constellationRound(childBox.x + cardEl.offsetWidth / 2),
+            y2: _constellationRound(childBox.y + cardEl.offsetHeight / 2)
+        });
+    });
+
+    // Cards only move when the layout changes — never restart pulses otherwise.
+    const signature = edges.map(edge => `${edge.childId}:${edge.x1},${edge.y1}>${edge.x2},${edge.y2}@${edge.childStage}${edge.parentStage}`).join('|');
+    if (signature === constellationState.edgeSignature) return;
+    constellationState.edgeSignature = signature;
+
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    if (!edges.length) return;
+
+    const ownerDocument = svg.ownerDocument || document;
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const fragment = ownerDocument.createDocumentFragment();
+    edges.forEach(edge => {
+        const warm = edge.childStage >= 3;
+        const line = ownerDocument.createElementNS(SVG_NS, 'line');
+        line.setAttribute('class', edge.childStage >= 4
             ? 'constellation-edge is-keystone'
-            : 'constellation-edge');
-        line.setAttribute('x1', String(_constellationRound(parentBox.x + parentEl.offsetWidth / 2)));
-        line.setAttribute('y1', String(_constellationRound(parentBox.y + parentEl.offsetHeight / 2)));
-        line.setAttribute('x2', String(_constellationRound(childBox.x + cardEl.offsetWidth / 2)));
-        line.setAttribute('y2', String(_constellationRound(childBox.y + cardEl.offsetHeight / 2)));
+            : (warm ? 'constellation-edge is-warm' : 'constellation-edge'));
+        line.setAttribute('x1', String(edge.x1));
+        line.setAttribute('y1', String(edge.y1));
+        line.setAttribute('x2', String(edge.x2));
+        line.setAttribute('y2', String(edge.y2));
         fragment.appendChild(line);
+
+        const path = `M ${edge.x1} ${edge.y1} L ${edge.x2} ${edge.y2}`;
+        constellationPulseSpecs(edge.childId).forEach(spec => {
+            const pulse = ownerDocument.createElementNS(SVG_NS, 'circle');
+            pulse.setAttribute('class', warm ? 'constellation-pulse is-warm' : 'constellation-pulse is-cool');
+            pulse.setAttribute('r', String(spec.r));
+            // cx/cy stay at 0 so animateMotion owns the absolute position.
+            const motion = ownerDocument.createElementNS(SVG_NS, 'animateMotion');
+            motion.setAttribute('dur', `${spec.dur}s`);
+            motion.setAttribute('begin', `${spec.begin}s`);
+            motion.setAttribute('repeatCount', 'indefinite');
+            motion.setAttribute('path', path);
+            motion.setAttribute('calcMode', 'linear');
+            pulse.appendChild(motion);
+            fragment.appendChild(pulse);
+        });
     });
     svg.appendChild(fragment);
 }
@@ -1705,7 +1901,7 @@ function _constellationRenderDomainBar() {
         const isActive = domain.id === activeId;
         const accent = _constellationAccentColor(domain.accentColor);
         return `<div class="constellation-domain-chip ${isActive ? 'is-active' : ''}" data-accent="${escapeHtml(domain.accentColor)}" style="--constellation-accent:${accent}">
-            <button type="button" class="constellation-domain-pill" onclick="constellationSelectDomain(${_constellationJsArg(domain.id)}, event)" aria-pressed="${isActive}">
+            <button type="button" class="constellation-domain-pill" data-domain-id="${escapeHtml(domain.id)}" onclick="constellationSelectDomain(${_constellationJsArg(domain.id)}, event)" aria-pressed="${isActive}">
                 <span class="constellation-domain-dot" aria-hidden="true"></span>
                 <span class="constellation-domain-name">${escapeHtml(domain.name)}</span>
             </button>
@@ -1736,25 +1932,80 @@ function constellationSetStageFilter(filter) {
 }
 
 
-/** Faint, ultra-thin concentric orbit rings that anchor the circular geometry. */
+/**
+ * Faint concentric orbit rings, rendered as a celestial instrument:
+ * a hairline ring, a dashed sub-ring and 30° tick marks (long cardinal ticks
+ * labelled N/E/S/W on the outermost orbit). Pure decoration, aria-hidden.
+ */
 function _constellationRenderOrbits(layout) {
     const svg = (typeof $ === 'function') ? $('constellation-orbits') : null;
     if (!svg) return;
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     if (!layout || !layout.rings || !layout.rings.length) return;
     const ownerDocument = svg.ownerDocument || document;
+    const SVG_NS = 'http://www.w3.org/2000/svg';
     const cx = _constellationRound(CONSTELLATION_PADDING + layout.center.x);
     const cy = _constellationRound(CONSTELLATION_PADDING + layout.center.y);
     const fragment = ownerDocument.createDocumentFragment();
-    layout.rings.forEach(radius => {
-        const circle = ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        circle.setAttribute('class', 'constellation-orbit-ring');
+    const rings = layout.rings;
+    const outer = rings[rings.length - 1];
+
+    const makeCircle = (radius, className) => {
+        const circle = ownerDocument.createElementNS(SVG_NS, 'circle');
+        circle.setAttribute('class', className);
         circle.setAttribute('cx', String(cx));
         circle.setAttribute('cy', String(cy));
         circle.setAttribute('r', String(_constellationRound(radius)));
         fragment.appendChild(circle);
+    };
+
+    rings.forEach(radius => {
+        makeCircle(radius, 'constellation-orbit-ring');
+        // Dashed sub-ring just inside each orbit for a precise, engraved look.
+        if (radius > 60) makeCircle(radius - 16, 'constellation-orbit-subring');
+        for (let degree = 0; degree < 360; degree += 30) {
+            const cardinal = degree % 90 === 0;
+            const angle = (degree * Math.PI) / 180;
+            const reach = cardinal ? 11 : 5;
+            const tick = ownerDocument.createElementNS(SVG_NS, 'line');
+            tick.setAttribute('class', cardinal ? 'constellation-orbit-tick is-cardinal' : 'constellation-orbit-tick');
+            tick.setAttribute('x1', String(_constellationRound(cx + Math.cos(angle) * (radius - reach))));
+            tick.setAttribute('y1', String(_constellationRound(cy + Math.sin(angle) * (radius - reach))));
+            tick.setAttribute('x2', String(_constellationRound(cx + Math.cos(angle) * (radius + reach))));
+            tick.setAttribute('y2', String(_constellationRound(cy + Math.sin(angle) * (radius + reach))));
+            fragment.appendChild(tick);
+        }
     });
+
+    // Cardinal marks sit just outside the outermost ring: E, S, W, N clockwise.
+    [['E', 0], ['S', 90], ['W', 180], ['N', 270]].forEach(([label, degree]) => {
+        const angle = (degree * Math.PI) / 180;
+        const labelEl = ownerDocument.createElementNS(SVG_NS, 'text');
+        labelEl.setAttribute('class', 'constellation-orbit-cardinal');
+        labelEl.setAttribute('x', String(_constellationRound(cx + Math.cos(angle) * (outer + 26))));
+        labelEl.setAttribute('y', String(_constellationRound(cy + Math.sin(angle) * (outer + 26))));
+        labelEl.setAttribute('text-anchor', 'middle');
+        labelEl.setAttribute('dominant-baseline', 'middle');
+        labelEl.textContent = label;
+        fragment.appendChild(labelEl);
+    });
+
     svg.appendChild(fragment);
+}
+
+/** Soft nebula glow welded to the stage origin so the centre stays grounded. */
+function _constellationRenderNebula(layout) {
+    const nebula = (typeof $ === 'function') ? $('constellation-nebula') : null;
+    if (!nebula) return;
+    if (!layout) {
+        nebula.classList.remove('is-visible');
+        nebula.style.left = '';
+        nebula.style.top = '';
+        return;
+    }
+    nebula.style.left = `${_constellationRound(CONSTELLATION_PADDING + layout.center.x)}px`;
+    nebula.style.top = `${_constellationRound(CONSTELLATION_PADDING + layout.center.y)}px`;
+    nebula.classList.add('is-visible');
 }
 
 function _constellationRenderCanvas() {
@@ -1781,7 +2032,9 @@ function _constellationRenderCanvas() {
         stageEl.style.transform = '';
         nodesEl.innerHTML = '';
         while (svg.firstChild) svg.removeChild(svg.firstChild);
+        constellationState.edgeSignature = '';
         _constellationRenderOrbits(null);
+        _constellationRenderNebula(null);
         // Release stale card references from the resize observer.
         _constellationSyncEdgeObserver();
         return;
@@ -1795,6 +2048,7 @@ function _constellationRenderCanvas() {
     stageEl.style.width = `${Math.round(width)}px`;
     stageEl.style.height = `${Math.round(height)}px`;
     _constellationRenderOrbits(layout);
+    _constellationRenderNebula(layout);
 
     const hasFilter = Boolean(constellationState.search.trim()) || constellationState.stageFilter !== 'all';
     nodesEl.innerHTML = nodes.map(node => {
@@ -1831,9 +2085,14 @@ function _constellationRenderCanvas() {
         constellationState.focusNodeId = null;
         constellationState.renderedDomainId = domain.id;
         _constellationNextFrame(() => constellationCenterNode(focusId, true));
-    } else if (constellationState.needsFit || constellationState.renderedDomainId !== domain.id) {
+    } else if (constellationState.needsFit) {
+        // First paint / viewport resize: land instantly, no glide.
         constellationState.renderedDomainId = domain.id;
-        _constellationNextFrame(() => constellationFitAll(false));
+        _constellationNextFrame(() => constellationCenterCamera(false));
+    } else if (constellationState.renderedDomainId !== domain.id) {
+        // Domain switch: glide the camera to the new constellation centre.
+        constellationState.renderedDomainId = domain.id;
+        _constellationNextFrame(() => constellationCenterCamera(true));
     } else {
         _constellationApplyViewportTransform(false);
     }
@@ -1901,7 +2160,12 @@ function constellationResetZoom() {
     _constellationApplyViewportTransform(true);
 }
 
-function constellationFitAll(animate = true) {
+/**
+ * "Center camera": fits the whole domain inside the viewport *and* re-centres
+ * the (0, 0) origin, because the layout bounds are symmetric around it. Used on
+ * domain switches (animated) and on first paint / resize (instant).
+ */
+function constellationCenterCamera(animate = true) {
     const viewport = _constellationViewport();
     const layout = constellationState.layout;
     if (!viewport || !layout) return;
@@ -1921,6 +2185,10 @@ function constellationFitAll(animate = true) {
         panY: (h - contentH * scale) / 2
     };
     _constellationApplyViewportTransform(Boolean(animate));
+}
+
+function constellationFitAll(animate = true) {
+    constellationCenterCamera(animate);
 }
 
 function constellationCenterNode(nodeId, animate = true) {
@@ -1949,7 +2217,7 @@ function constellationJumpToNode(nodeId, openDrawer) {
     if (node.domainId && node.domainId !== constellationState.activeDomainId) {
         constellationState.activeDomainId = node.domainId;
         constellationState.renderedDomainId = null;
-        constellationState.needsFit = true;
+        constellationState.needsFit = false;
         _constellationRememberActiveDomain();
         renderConstellationView();
     }
@@ -2102,13 +2370,14 @@ function _constellationSelectedNode() {
     return _constellationFindNode(constellationState.selectedNodeId);
 }
 
-/** Local, discardable copy of every editable field. */
+/** Local, discardable copy of every editable field (incl. the parent link). */
 function _constellationStartDraft(node) {
     return {
         title: node.title,
         coreRule: node.coreRule || '',
         mechanics: node.mechanics || '',
         trapsAndFixes: node.trapsAndFixes || '',
+        parentId: node.parentId || null,
         checklist: (node.checklist || []).map(item => ({
             id: item.id,
             text: item.text,
@@ -2124,7 +2393,7 @@ function openConstellationNode(nodeId, options = {}) {
     if (node.domainId && node.domainId !== constellationState.activeDomainId) {
         constellationState.activeDomainId = node.domainId;
         constellationState.renderedDomainId = null;
-        constellationState.needsFit = true;
+        constellationState.needsFit = false;
         _constellationRememberActiveDomain();
         renderConstellationView({ skipDrawer: true });
     }
@@ -2201,6 +2470,7 @@ async function constellationSaveEdit(event) {
     const node = _constellationSelectedNode();
     const draft = constellationState.editDraft;
     if (!node || !draft) return;
+    const previousParentId = node.parentId || null;
     node.title = String(draft.title || '').replace(/\s+/g, ' ').trim().slice(0, CONSTELLATION_EDIT_LIMITS.title) || 'Untitled Breakthrough';
     node.coreRule = String(draft.coreRule || '').trim().slice(0, CONSTELLATION_EDIT_LIMITS.coreRule);
     node.mechanics = String(draft.mechanics || '').slice(0, CONSTELLATION_EDIT_LIMITS.mechanics);
@@ -2208,14 +2478,46 @@ async function constellationSaveEdit(event) {
     node.checklist = (draft.checklist || [])
         .map(item => ({ id: item.id, text: String(item.text || '').trim().slice(0, 240), done: Boolean(item.done) }))
         .filter(item => item.text.length > 0);
+    // Re-parenting is only ever written when the target is a real node in this
+    // domain and is not the node itself or one of its descendants.
+    const requestedParentId = draft.parentId ? String(draft.parentId) : null;
+    const blocked = constellationGetDescendantIds(node.id, constellationState.nodes);
+    const requestedParent = requestedParentId ? _constellationFindNode(requestedParentId) : null;
+    const validParent = requestedParent
+        && !blocked.has(requestedParent.id)
+        && requestedParent.domainId === node.domainId;
+    node.parentId = validParent ? requestedParent.id : null;
     node.updatedAt = new Date().toISOString();
+    const moved = (node.parentId || null) !== previousParentId;
     constellationState.editDraft = null;
     constellationState.advancePromptOpen = false;
     _constellationPersistLocalCache();
     _constellationRenderCanvas();
     _constellationRenderDrawer();
+    if (moved) {
+        // Glide the camera to the new orbital ring and pulse the whole sub-branch.
+        _constellationNextFrame(() => {
+            constellationCenterNode(node.id, true);
+            _constellationFlashBranch(node.id);
+        });
+    }
     if (typeof playTone === 'function') playTone('save');
     await _constellationPersistNode(node, { immediate: true });
+}
+
+/** Draft-only parent change — nothing is written until Save. */
+function constellationDraftParent(parentId) {
+    const draft = constellationState.editDraft;
+    if (!draft) return;
+    draft.parentId = parentId ? String(parentId) : null;
+}
+
+/** Gentle ripple through a relocated node and every node below it. */
+function _constellationFlashBranch(nodeId) {
+    const ids = [nodeId, ...constellationCollectDescendantIds(constellationState.nodes, nodeId)];
+    ids.forEach((id, index) => {
+        setTimeout(() => _constellationFlashNode(id), index * 60);
+    });
 }
 
 function constellationDraftField(field, value) {
@@ -2285,7 +2587,7 @@ function _constellationModalHeader(node) {
     const readOnly = _constellationReadOnly();
     const editing = Boolean(constellationState.editDraft);
     const parent = node.parentId ? _constellationFindNode(node.parentId) : null;
-    const children = constellationState.nodes.filter(item => item.parentId === node.id);
+    const children = constellationState.nodes.filter(item => item.parentId === node.id && item.domainId === node.domainId);
 
     const lineage = [
         parent ? _constellationLineageChip(parent.id, parent.title, 'left') : '',
@@ -2436,6 +2738,12 @@ function _constellationEditBody(node) {
     for (let step = 1; step < stage; step += 1) {
         stageOptions.push(`<option value="${step}">${constellationStageMeta(step).name}</option>`);
     }
+    const parentField = `<label class="constellation-field">
+            <span class="constellation-field-label">Parent</span>
+            <select class="constellation-select" onchange="constellationDraftParent(this.value)" aria-label="Parent node">
+                ${_constellationParentSelectOptions(constellationState.nodes, node.id, draft.parentId || '')}
+            </select>
+        </label>`;
     const stageField = stage > 1
         ? `<div class="constellation-field">
             <span class="constellation-field-label">Stage</span>
@@ -2450,6 +2758,7 @@ function _constellationEditBody(node) {
             <span class="constellation-field-label">Title</span>
             <input type="text" maxlength="90" class="constellation-input is-title" value="${escapeHtml(draft.title)}" oninput="constellationDraftField('title', this.value)">
         </label>
+        ${parentField}
         <label class="constellation-field">
             <span class="constellation-field-label">Core Rule</span>
             <textarea rows="2" maxlength="280" class="constellation-textarea-input" oninput="constellationDraftField('coreRule', this.value)">${escapeHtml(draft.coreRule)}</textarea>
@@ -2926,6 +3235,9 @@ if (typeof module !== 'undefined' && module.exports) {
         constellationEdgeLine,
         constellationBuildEdges,
         constellationCollectDescendantIds,
+        constellationGetDescendantIds,
+        constellationParentCandidates,
+        constellationPulseSpecs,
         constellationPlanNodeDelete,
         constellationPlanDomainDelete,
         constellationNodeMatches,
