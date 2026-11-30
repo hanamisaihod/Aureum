@@ -9,7 +9,6 @@ const assert = require('node:assert/strict');
 const {
     constellationNormalizeStage,
     constellationStageMeta,
-    constellationMonogram,
     constellationNormalizeDomain,
     constellationNormalizeNode,
     constellationComputeStats,
@@ -20,13 +19,20 @@ const {
     constellationGetDescendantIds,
     constellationParentCandidates,
     constellationPulseSpecs,
+    constellationPlanReparent,
     constellationPlanNodeDelete,
     constellationPlanDomainDelete,
+    constellationPlanUpdates,
     constellationNodeMatches,
     constellationDataUrlBytes,
     CONSTELLATION_RING_BASE,
     CONSTELLATION_RING_GAP,
-    CONSTELLATION_CORE_RADIUS
+    CONSTELLATION_CORE_RADIUS,
+    CONSTELLATION_CARD_WIDTH,
+    CONSTELLATION_CARD_HEIGHT,
+    CONSTELLATION_HOLD_GRACE_MS,
+    CONSTELLATION_HOLD_TOTAL_MS,
+    CONSTELLATION_HOLD_FILL_MS
 } = require('../js/constellation.js');
 
 function node(id, parentId = null, extra = {}) {
@@ -95,11 +101,16 @@ test('clamps stages and resolves stage metadata', () => {
     assert.equal(constellationStageMeta(4).name, 'Keystone');
 });
 
-test('builds deterministic 2-letter monograms', () => {
-    assert.equal(constellationMonogram('Values before rendering'), 'VB');
-    assert.equal(constellationMonogram('Engineering'), 'EN');
-    assert.equal(constellationMonogram('  '), '✦');
-    assert.equal(constellationMonogram('A'), 'A');
+test('circular node geometry and hold timing stay in lockstep', () => {
+    // One square 148px card = a true circle in CSS; the layout reserves the same box.
+    assert.equal(CONSTELLATION_CARD_WIDTH, 148);
+    assert.equal(CONSTELLATION_CARD_HEIGHT, 148);
+
+    // 180ms grace, then the remaining 1.82s fills the radial progress ring.
+    assert.equal(CONSTELLATION_HOLD_GRACE_MS, 180);
+    assert.equal(CONSTELLATION_HOLD_TOTAL_MS, 2000);
+    assert.equal(CONSTELLATION_HOLD_FILL_MS, 1820);
+    assert.equal(CONSTELLATION_HOLD_GRACE_MS + CONSTELLATION_HOLD_FILL_MS, CONSTELLATION_HOLD_TOTAL_MS);
 });
 
 test('normalises domains with accent token fallbacks', () => {
@@ -248,6 +259,99 @@ test('plans safe re-parent deletes and full sub-branch deletes', () => {
     assert.deepEqual(missing.deleteIds, []);
 });
 
+test('plans cycle-proof hold-to-re-parent moves including detach to root', () => {
+    const nodes = [
+        node('t1a'),
+        node('t1b'),
+        node('t2', 't1a'),
+        node('t3', 't2'),
+        node('foreign', null, { domainId: 'domain_b' })
+    ];
+
+    const move = constellationPlanReparent(nodes, 't1a', 't1b');
+    assert.deepEqual(move, { valid: true, sourceId: 't1a', parentId: 't1b', changed: true });
+
+    const detach = constellationPlanReparent(nodes, 't2', null);
+    assert.equal(detach.valid, true);
+    assert.equal(detach.parentId, null);
+    assert.equal(detach.changed, true);
+
+    const unchanged = constellationPlanReparent(nodes, 't2', 't1a');
+    assert.equal(unchanged.valid, true);
+    assert.equal(unchanged.changed, false);
+
+    assert.equal(constellationPlanReparent(nodes, 't1a', 't1a').valid, false, 'self is never a target');
+    assert.equal(constellationPlanReparent(nodes, 't1a', 't3').valid, false, 'descendants are never targets');
+    assert.equal(constellationPlanReparent(nodes, 't1a', 'foreign').valid, false, 'other domains are never targets');
+    assert.equal(constellationPlanReparent(nodes, 'missing', null).valid, false);
+});
+
+test('promote delete lifts the oldest child and nests every sibling beneath it', () => {
+    const nodes = [
+        node('t1', null, { createdAt: '2026-11-01T09:00:00.000Z' }),
+        node('first', 't1', { createdAt: '2026-11-01T10:00:00.000Z' }),
+        node('second', 't1', { createdAt: '2026-11-02T10:00:00.000Z' }),
+        node('third', 't1', { createdAt: '2026-11-03T10:00:00.000Z' }),
+        node('deep', 'first')
+    ];
+
+    const plan = constellationPlanNodeDelete(nodes, 't1', 'promote');
+    assert.equal(plan.valid, true);
+    assert.equal(plan.mode, 'promote');
+    assert.deepEqual(plan.deleteIds, ['t1']);
+    assert.equal(plan.promotedId, 'first');
+    assert.equal(plan.reparentTo, null);
+    assert.deepEqual(plan.updates, [
+        { id: 'first', parentId: null },
+        { id: 'second', parentId: 'first' },
+        { id: 'third', parentId: 'first' }
+    ]);
+    assert.deepEqual(plan.updateIds, ['first', 'second', 'third']);
+
+    // T1 with no children cannot promote; the modal never offers it.
+    assert.equal(constellationPlanNodeDelete(nodes, 'deep', 'promote').valid, false);
+
+    // A nested node keeps its tier: the promoted child inherits the parent link.
+    const nested = [
+        node('root'), node('branch', 'root'), node('a', 'branch'), node('b', 'branch')
+    ];
+    const nestedPlan = constellationPlanNodeDelete(nested, 'branch', 'promote');
+    assert.deepEqual(nestedPlan.updates, [
+        { id: 'a', parentId: 'root' },
+        { id: 'b', parentId: 'a' }
+    ]);
+});
+
+test('reparent delete plans expose per-node updates too', () => {
+    const nodes = [node('root'), node('a', 'root'), node('b', 'a'), node('c', 'a')];
+    const plan = constellationPlanNodeDelete(nodes, 'a', 'reparent');
+    assert.deepEqual(plan.updates, [
+        { id: 'b', parentId: 'root' },
+        { id: 'c', parentId: 'root' }
+    ]);
+    assert.deepEqual(plan.updateIds, ['b', 'c']);
+});
+
+test('plan update payloads are batch-safe and never invent parents', () => {
+    const nodes = [node('root'), node('a', 'root'), node('b', 'a'), node('c', 'a')];
+
+    const branch = constellationPlanNodeDelete(nodes, 'a', 'branch');
+    assert.deepEqual(constellationPlanUpdates(branch), []);
+
+    const reparent = constellationPlanNodeDelete(nodes, 'a', 'reparent', '');
+    assert.deepEqual(constellationPlanUpdates(reparent), [
+        { id: 'b', parentId: null },
+        { id: 'c', parentId: null }
+    ]);
+
+    const promote = constellationPlanNodeDelete(nodes, 'a', 'promote');
+    assert.deepEqual(constellationPlanUpdates(promote), [
+        { id: 'b', parentId: 'root' },
+        { id: 'c', parentId: 'b' }
+    ]);
+    assert.deepEqual(constellationPlanUpdates(null), []);
+    assert.deepEqual(constellationPlanUpdates({ valid: false }), []);
+});
 test('plans domain deletion by collecting every node in that domain', () => {
     const nodes = [node('a'), node('b'), node('c', null, { domainId: 'domain_b' })];
     assert.deepEqual(constellationPlanDomainDelete(nodes, 'domain_a').sort(), ['a', 'b']);

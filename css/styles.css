@@ -1138,59 +1138,67 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 }
 
 
-/* Compact orbital node cards --------------------------------------------- */
+/* True circular orbital nodes -------------------------------------------- */
 .constellation-node {
     position: absolute;
     z-index: 2;
     box-sizing: border-box;
-    min-height: 136px;
+    width: 148px;
+    height: 148px;
     display: flex;
     flex-direction: column;
-    padding: 12px 13px 14px;
-    border-radius: 18px;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 18px;
+    border-radius: 50%;
     background: rgba(13, 19, 31, 0.95);
     border: 1.5px solid rgba(148, 163, 184, 0.26);
     box-shadow: 0 16px 32px -20px rgba(0, 0, 0, 0.92);
+    -webkit-touch-callout: none;
     transition: opacity 0.25s ease, transform 0.25s ease, border-color 0.3s ease, box-shadow 0.3s ease;
 }
+.constellation-node::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    background: radial-gradient(circle at 34% 22%, rgba(255, 255, 255, 0.07), transparent 58%);
+}
 .constellation-node:hover {
-    transform: translateY(-2px);
+    transform: translateY(-2px) scale(1.02);
     border-color: var(--accent-primary);
     box-shadow: 0 20px 36px -18px rgba(0, 0, 0, 0.95), 0 0 18px var(--accent-glow);
     z-index: 6;
 }
 .constellation-node.is-dimmed { opacity: 0.22; filter: saturate(0.35); }
+.constellation-node.is-gliding {
+    transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+    will-change: transform;
+}
 .constellation-node-hit {
+    position: relative;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
     flex: 1 1 auto;
     width: 100%;
+    max-width: 100%;
+    height: 100%;
     padding: 0;
-    text-align: left;
+    overflow: hidden;
+    text-align: center;
     color: inherit;
     background: transparent;
     border: 0;
+    border-radius: 50%;
     cursor: pointer;
 }
-.constellation-node-hit:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 3px; border-radius: 10px; }
-.constellation-node-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.constellation-monogram {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: 30px;
-    height: 30px;
-    border-radius: 10px;
-    font-size: 10.5px;
-    font-weight: 900;
-    letter-spacing: 0.02em;
-    color: #cbd5e1;
-    background: rgba(2, 6, 23, 0.72);
-    border: 1px solid rgba(148, 163, 184, 0.28);
-    transition: background 0.3s ease, color 0.3s ease, border-color 0.3s ease;
-}
+.constellation-node-hit:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 4px; border-radius: 50%; }
+.constellation-node-top { display: flex; align-items: center; justify-content: center; gap: 5px; max-width: 100%; min-width: 0; }
 .constellation-stage-chip {
     padding: 0.1rem 0.4rem;
     border-radius: 9999px;
@@ -1203,11 +1211,20 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     border: 1px solid rgba(100, 116, 139, 0.32);
     white-space: nowrap;
 }
-.constellation-pin-dot { margin-left: auto; flex-shrink: 0; font-size: 11px; color: #fcd34d; text-shadow: 0 0 8px rgba(252, 211, 77, 0.7); }
+.constellation-pin-dot {
+    position: absolute;
+    top: 10px;
+    right: 15px;
+    flex-shrink: 0;
+    font-size: 11px;
+    color: #fcd34d;
+    text-shadow: 0 0 8px rgba(252, 211, 77, 0.7);
+}
 .constellation-node-title {
-    font-size: 12.5px;
-    font-weight: 900;
-    line-height: 1.25;
+    max-width: 100%;
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1.2;
     color: #f8fafc;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -1216,46 +1233,36 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     word-break: break-word;
 }
 .constellation-node-rule {
-    font-size: 10px;
+    max-width: 100%;
+    font-size: 0.74rem;
     font-weight: 500;
-    line-height: 1.35;
-    color: #94a3b8;
+    line-height: 1.3;
+    color: rgba(148, 163, 184, 0.82);
     display: -webkit-box;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
     word-break: break-word;
 }
 
 
-/* Stage borders — Spark, Drilling, Reliable, Keystone -------------------- */
+/* Stage rings — Spark, Drilling, Reliable, Keystone ---------------------- */
 .constellation-node.stage-1 { border-style: dashed; border-color: rgba(148, 163, 184, 0.5); }
 .constellation-node.stage-2 {
     border-style: solid;
-    border-color: rgba(56, 189, 248, 0.55);
-    box-shadow: inset 0 3px 0 rgba(56, 189, 248, 0.35), 0 16px 32px -20px rgba(0, 0, 0, 0.92);
+    border-color: rgba(125, 211, 252, 0.42);
+    box-shadow: inset 0 0 22px rgba(56, 189, 248, 0.08), 0 16px 32px -20px rgba(0, 0, 0, 0.92);
 }
 .constellation-node.stage-2 .constellation-stage-chip { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); }
 .constellation-node.stage-3 {
     border-color: var(--accent-primary);
-    box-shadow: inset 0 3px 0 var(--accent-primary), 0 0 20px var(--accent-glow), 0 16px 32px -20px rgba(0, 0, 0, 0.92);
-}
-.constellation-node.stage-3 .constellation-monogram {
-    background: linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-secondary) 100%);
-    color: var(--accent-primary-text);
-    border-color: transparent;
+    box-shadow: inset 0 0 26px var(--accent-glow), 0 0 20px var(--accent-glow), 0 16px 32px -20px rgba(0, 0, 0, 0.92);
 }
 .constellation-node.stage-3 .constellation-stage-chip { color: var(--accent-primary); border-color: var(--accent-glow); }
 .constellation-node.stage-4 {
     border: 2px solid #fcd34d;
-    background: linear-gradient(158deg, rgba(45, 34, 12, 0.96) 0%, rgba(13, 19, 31, 0.98) 62%);
-    box-shadow: 0 0 0 3px rgba(252, 211, 77, 0.16), 0 0 28px rgba(252, 211, 77, 0.28), 0 16px 32px -20px rgba(0, 0, 0, 0.95);
-}
-.constellation-node.stage-4 .constellation-monogram {
-    background: linear-gradient(135deg, #fcd34d 0%, #f59e0b 100%);
-    color: #1c1503;
-    border-color: rgba(252, 211, 77, 0.6);
-    box-shadow: 0 0 12px rgba(252, 211, 77, 0.45);
+    background: radial-gradient(circle at 50% 34%, rgba(69, 52, 18, 0.96) 0%, rgba(13, 19, 31, 0.98) 68%);
+    box-shadow: 0 0 0 3px rgba(252, 211, 77, 0.18), 0 0 0 6px rgba(252, 211, 77, 0.06), 0 0 28px rgba(252, 211, 77, 0.3), 0 16px 32px -20px rgba(0, 0, 0, 0.95);
 }
 .constellation-node.stage-4 .constellation-stage-chip { color: #fcd34d; border-color: rgba(252, 211, 77, 0.5); background: rgba(252, 211, 77, 0.1); }
 
@@ -1300,6 +1307,160 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 .constellation-sprout:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 @media (hover: none) {
     .constellation-sprout { opacity: 1; transform: translateX(-50%) scale(0.92); }
+}
+
+
+/* Hold-to-re-parent — 2s progress ring, live tether, magnetic targets ------ */
+.constellation-node.is-holding { cursor: progress; }
+.constellation-hold-ring {
+    position: absolute;
+    left: -6px;
+    top: -6px;
+    width: calc(100% + 12px);
+    height: calc(100% + 12px);
+    z-index: 8;
+    overflow: visible;
+    pointer-events: none;
+    transform: rotate(-90deg);
+}
+.constellation-hold-track {
+    fill: none;
+    stroke: rgba(148, 163, 184, 0.22);
+    stroke-width: 3;
+}
+.constellation-hold-progress {
+    fill: none;
+    stroke: var(--accent-primary);
+    stroke-width: 3.5;
+    stroke-linecap: round;
+    stroke-dasharray: 477.5;
+    stroke-dashoffset: 477.5;
+    filter: drop-shadow(0 0 6px var(--accent-glow));
+    transition: stroke-dashoffset var(--hold-duration, 1820ms) linear;
+}
+.constellation-hold-ring.is-counting .constellation-hold-progress { stroke-dashoffset: 0; }
+
+.constellation-viewport.is-reparenting { cursor: crosshair; }
+.constellation-node.is-reparent-source {
+    z-index: 9;
+    opacity: 1 !important;
+    filter: none !important;
+    box-shadow: 0 0 0 2px rgba(252, 211, 77, 0.55), 0 0 38px rgba(252, 211, 77, 0.32), 0 16px 32px -20px rgba(0, 0, 0, 0.95);
+}
+.constellation-node.is-reparent-source::after {
+    content: '';
+    position: absolute;
+    inset: -9px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(252, 211, 77, 0.85);
+    pointer-events: none;
+    animation: constellationSourcePulse 1.8s ease-in-out infinite;
+}
+.constellation-node.is-reparent-target { cursor: pointer; }
+.constellation-node.is-reparent-target::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+    border-radius: 50%;
+    border: 1.5px dashed rgba(252, 211, 77, 0.42);
+    pointer-events: none;
+    animation: constellationTargetBreathe 2.6s ease-in-out infinite;
+}
+.constellation-node.is-target-hover::after {
+    border-style: solid;
+    border-color: #fcd34d;
+    box-shadow: 0 0 24px rgba(252, 211, 77, 0.55), inset 0 0 18px rgba(252, 211, 77, 0.16);
+    animation: none;
+}
+.constellation-node.is-invalid-target { opacity: 0.3 !important; pointer-events: none; filter: saturate(0.35); }
+.constellation-node.is-reparent-source.is-invalid-target {
+    opacity: 1 !important;
+    filter: none !important;
+    pointer-events: none;
+}
+@keyframes constellationSourcePulse {
+    0%, 100% { opacity: 0.55; transform: scale(1); }
+    50% { opacity: 1; transform: scale(1.035); }
+}
+@keyframes constellationTargetBreathe {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 0.95; }
+}
+
+/* Live tether — dashed SVG line from source centre to pointer/target ------- */
+.constellation-tether {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+    z-index: 3;
+    opacity: 0;
+    transition: opacity 0.16s ease;
+}
+.constellation-tether.is-live { opacity: 1; }
+.constellation-tether-glow {
+    fill: none;
+    stroke: rgba(252, 211, 77, 0.22);
+    stroke-width: 7;
+    stroke-linecap: round;
+}
+.constellation-tether-line {
+    fill: none;
+    stroke: #fcd34d;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-dasharray: 9 8;
+    filter: drop-shadow(0 0 6px rgba(252, 211, 77, 0.65));
+    animation: constellationTetherFlow 0.7s linear infinite;
+}
+.constellation-tether-hand {
+    fill: #fcd34d;
+    filter: drop-shadow(0 0 8px rgba(252, 211, 77, 0.8));
+}
+@keyframes constellationTetherFlow {
+    to { stroke-dashoffset: -34; }
+}
+
+/* Centre drop target — detach a branch back to T1 ------------------------- */
+.constellation-root-target {
+    position: absolute;
+    z-index: 4;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    width: 196px;
+    height: 196px;
+    padding: 10px 0 14px;
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    color: #fcd34d;
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    background: radial-gradient(circle, transparent 56%, rgba(245, 158, 11, 0.1) 70%, transparent 82%);
+    border: 1.5px dashed rgba(252, 211, 77, 0.55);
+    box-shadow: 0 0 26px rgba(245, 158, 11, 0.22), inset 0 0 26px rgba(245, 158, 11, 0.08);
+    pointer-events: none;
+    transition: box-shadow 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+    animation: constellationRootBreathe 3.2s ease-in-out infinite;
+}
+.constellation-root-target.is-visible { display: flex; }
+.constellation-root-target.is-hover {
+    border-style: solid;
+    border-color: #fcd34d;
+    box-shadow: 0 0 40px rgba(252, 211, 77, 0.6), inset 0 0 26px rgba(252, 211, 77, 0.25);
+    transform: translate(-50%, -50%) scale(1.06);
+    animation: none;
+}
+.constellation-root-star { font-size: 20px; line-height: 1; margin-bottom: 4px; }
+@keyframes constellationRootBreathe {
+    0%, 100% { opacity: 0.72; }
+    50% { opacity: 1; }
 }
 
 
@@ -2000,12 +2161,17 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     .constellation-node.is-promoted,
     .constellation-advance-prompt,
     .constellation-dust,
-    .constellation-nebula {
+    .constellation-nebula,
+    .constellation-node.is-reparent-source::after,
+    .constellation-node.is-reparent-target::after,
+    .constellation-root-target,
+    .constellation-tether-line {
         animation: none !important;
     }
     .constellation-stage.is-animating,
     .constellation-drawer,
-    .constellation-drawer-backdrop {
+    .constellation-drawer-backdrop,
+    .constellation-node.is-gliding {
         transition-duration: 0.01ms !important;
     }
     /* Neural pulses stay in the DOM but never animate. */
