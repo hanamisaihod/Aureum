@@ -411,6 +411,8 @@ async function saveAllForgeSettings(e){
     if(constellationToggle){
         userSettings.enableConstellation=Boolean(constellationToggle.checked);
         try{localStorage.setItem('aureum_enable_constellation_v1',String(userSettings.enableConstellation))}catch(err){}
+        // Keep the per-user fast cache in lockstep with the saved settings doc.
+        if(typeof _constellationWriteSettingCache==='function')_constellationWriteSettingCache(loggedInUser,userSettings.enableConstellation);
     }
     userSettings.audioMuted=Boolean(audioMuted);
 

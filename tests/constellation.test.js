@@ -25,6 +25,9 @@ const {
     constellationPlanDomainDelete,
     constellationPlanUpdates,
     constellationNodeMatches,
+    constellationScaleAround,
+    CONSTELLATION_ZOOM_MIN,
+    CONSTELLATION_ZOOM_MAX,
     constellationDataUrlBytes,
     constellationNormalizeTabId,
     constellationResolveDropTarget,
@@ -474,6 +477,45 @@ test('computes progress counters and honours search + stage filters', () => {
     assert.equal(constellationNodeMatches(nodes[2], 'reliable', 'reliable'), true);
     assert.equal(constellationNodeMatches(nodes[1], '', 'reliable'), false);
     assert.equal(constellationNodeMatches(nodes[3], '', 'reliable'), false);
+    // Spark filter: stage 1 only — the dropdown's first stage option.
+    assert.equal(constellationNodeMatches(nodes[0], '', 'spark'), true);
+    assert.equal(constellationNodeMatches(nodes[1], '', 'spark'), false);
+    assert.equal(constellationNodeMatches(nodes[2], '', 'spark'), false);
+    assert.equal(constellationNodeMatches(nodes[3], '', 'spark'), false);
+});
+
+test('zoom slider maths scale around the viewport centre at 40%–160%', () => {
+    // The slider spans 40%..160%, matching the HUD range input.
+    assert.equal(Math.round(CONSTELLATION_ZOOM_MIN * 100), 40);
+    assert.equal(Math.round(CONSTELLATION_ZOOM_MAX * 100), 160);
+
+    // 100% → 150% around a 1000×1000 viewport's centre keeps that point fixed
+    // and lands exactly halfway out: pan = 500 - 750 = -250.
+    const zoomed = constellationScaleAround({ scale: 1, panX: 0, panY: 0 }, 1.5, 500, 500);
+    assert.equal(zoomed.scale, 1.5);
+    assert.equal(zoomed.panX, -250);
+    assert.equal(zoomed.panY, -250);
+
+    // The anchor point stays over the same stage coordinate after zooming.
+    const stageBefore = (500 - 0) / 1;
+    const stageAfter = (500 - zoomed.panX) / zoomed.scale;
+    assert.equal(stageAfter, stageBefore);
+
+    // Zooming back out to 40% restores the original pan around the same anchor.
+    const out = constellationScaleAround(zoomed, 0.4, 500, 500);
+    assert.equal(out.scale, 0.4);
+    assert.equal(out.panX, 300);
+    assert.equal(out.panY, 300);
+
+    // Out-of-range slider values clamp to the visible handle limits.
+    assert.equal(constellationScaleAround({ scale: 1, panX: 0, panY: 0 }, 9, 0, 0).scale, CONSTELLATION_ZOOM_MAX);
+    assert.equal(constellationScaleAround({ scale: 1, panX: 0, panY: 0 }, 0.01, 0, 0).scale, CONSTELLATION_ZOOM_MIN);
+
+    // A pan offset is preserved proportionally (no top-left drift).
+    const panned = constellationScaleAround({ scale: 2, panX: 100, panY: -40 }, 1, 500, 500);
+    assert.equal(panned.scale, 1);
+    assert.equal(panned.panX, 300);
+    assert.equal(panned.panY, 230);
 });
 
 test('measures encoded image payload bytes for the 180KB guard', () => {

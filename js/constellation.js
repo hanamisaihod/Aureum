@@ -33,8 +33,8 @@ const CONSTELLATION_CORE_RADIUS = 180;   // inner core ring (multiple roots)
 const CONSTELLATION_RING_BASE = 200;     // first orbital ring
 const CONSTELLATION_RING_GAP = 230;      // distance between concentric rings
 const CONSTELLATION_PADDING = 110;
-const CONSTELLATION_ZOOM_MIN = 0.5;
-const CONSTELLATION_ZOOM_MAX = 1.5;
+const CONSTELLATION_ZOOM_MIN = 0.4;
+const CONSTELLATION_ZOOM_MAX = 1.6;
 const CONSTELLATION_IMAGE_MAX_DIMENSION = 900;
 const CONSTELLATION_IMAGE_QUALITY = 0.78;
 const CONSTELLATION_IMAGE_MAX_BYTES = 180 * 1024;
@@ -630,6 +630,7 @@ function constellationPlanUpdates(plan) {
 function constellationNodeMatches(node, query, stageFilter) {
     if (!node) return false;
     const filter = stageFilter || 'all';
+    if (filter === 'spark' && constellationNormalizeStage(node.stage) !== 1) return false;
     if (filter === 'drilling' && constellationNormalizeStage(node.stage) !== 2) return false;
     if (filter === 'reliable' && constellationNormalizeStage(node.stage) !== 3) return false;
     if (filter === 'keystones' && constellationNormalizeStage(node.stage) !== 4) return false;
@@ -735,6 +736,11 @@ const constellationState = {
     listeners: [],
     subscribed: false,
     localOnly: false,
+    // One-time local → Firestore hand-off bookkeeping (per user + session).
+    pendingLocal: null,
+    migrationChecked: false,
+    migrationPending: false,
+    migrationKeepLocal: false,
     layout: null,
     view: { scale: 1, panX: 0, panY: 0 },
     // GPU pan/zoom bookkeeping: one transform write per animation frame.
@@ -743,6 +749,8 @@ const constellationState = {
     appliedTransform: '',
     viewAnimTimer: null,
     viewportRect: null,
+    // Safari trackpad pinch baseline (GestureEvent.scale is relative).
+    pinch: null,
     // Where the ✕ exit button returns to (defaults to the chronicle deck).
     previousActiveTab: CONSTELLATION_DEFAULT_TAB,
     renderedDomainId: null,
@@ -814,7 +822,62 @@ function _constellationEffectiveSettings() {
 
 function constellationIsEnabled() {
     const settings = _constellationEffectiveSettings();
-    return Boolean(settings && settings.enableConstellation === true);
+    if (settings && typeof settings.enableConstellation === 'boolean') {
+        return settings.enableConstellation === true;
+    }
+    // Firestore has not answered yet: the per-user localStorage cache keeps the
+    // sidebar from flickering on reload and is refreshed on every toggle.
+    const cached = _constellationCachedSetting(_constellationUser());
+    return cached === true;
+}
+
+/** localStorage mirror of the Forge toggle for one user (fast boot cache). */
+function _constellationSettingCacheKey(user) {
+    return `${CONSTELLATION_SETTING_KEY}_${user}`;
+}
+
+function _constellationCachedSetting(user) {
+    if (!user || typeof localStorage === 'undefined') return null;
+    try {
+        const scoped = localStorage.getItem(_constellationSettingCacheKey(user));
+        if (scoped === 'true') return true;
+        if (scoped === 'false') return false;
+        // Legacy global key written by older builds (state.js still reads it).
+        const legacy = localStorage.getItem(CONSTELLATION_SETTING_KEY);
+        if (legacy === 'true') return true;
+        if (legacy === 'false') return false;
+    } catch (e) {}
+    return null;
+}
+
+function _constellationWriteSettingCache(user, enabled) {
+    if (!user || typeof localStorage === 'undefined') return;
+    try {
+        localStorage.setItem(_constellationSettingCacheKey(user), String(enabled));
+        localStorage.setItem(CONSTELLATION_SETTING_KEY, String(enabled));
+    } catch (e) {}
+}
+
+/**
+ * Re-seeds `userSettings` from this user's local cache right after auth, before
+ * the settings snapshot answers — no sidebar flicker, no cross-user leakage.
+ */
+function constellationSeedSettingsFromCache(user) {
+    if (!user) return;
+    const cached = _constellationCachedSetting(user);
+    if (cached === null) return;
+    if (typeof userSettings !== 'undefined' && userSettings) {
+        userSettings.enableConstellation = cached;
+    }
+    if (typeof duoPresenceData !== 'undefined' && duoPresenceData && duoPresenceData[user]) {
+        duoPresenceData[user].settings = duoPresenceData[user].settings || {};
+        if (typeof duoPresenceData[user].settings.enableConstellation !== 'boolean') {
+            duoPresenceData[user].settings.enableConstellation = cached;
+        }
+    }
+    // Reveal/hide the sidebar for the operator who just signed in, before the
+    // settings snapshot lands — the authoritative value corrects it afterwards.
+    constellationApplyNavVisibility(cached === true);
 }
 
 function constellationApplyNavVisibility(enabled) {
@@ -954,9 +1017,33 @@ function constellationTeardown(redirect = true) {
     constellationState.focusModeId = null;
     constellationState.editDraft = null;
     constellationState.drag = null;
+    // A user switch or a Forge toggle-off must leave zero stale Constellation
+    // state behind — in-memory maps, filters and the camera all reset.
+    constellationState.domains = [];
+    constellationState.nodes = [];
+    constellationState.layout = null;
+    constellationState.activeDomainId = null;
+    constellationState.renderedDomainId = null;
+    constellationState.focusNodeId = null;
+    constellationState.search = '';
+    constellationState.stageFilter = 'all';
+    constellationState.edgeSignature = '';
+    constellationState.pendingLocal = null;
+    constellationState.migrationChecked = false;
+    constellationState.migrationPending = false;
+    constellationState.migrationKeepLocal = false;
+    constellationState.pinch = null;
+    constellationState.view = { scale: 1, panX: 0, panY: 0 };
+    constellationState.appliedTransform = '';
     _constellationClearHold();
     _constellationCancelReparent();
     constellationState.renderedPositions = new Map();
+    const nodesEl = (typeof $ === 'function') ? $('constellation-nodes') : null;
+    if (nodesEl) nodesEl.innerHTML = '';
+    const edgesEl = (typeof $ === 'function') ? $('constellation-edges') : null;
+    if (edgesEl) while (edgesEl.firstChild) edgesEl.removeChild(edgesEl.firstChild);
+    _constellationRenderFilters();
+    _constellationSyncZoomControls();
     _constellationRenderFocus();
     _constellationHideDrawer();
     constellationApplyNavVisibility(false);
@@ -994,16 +1081,29 @@ function constellationInitForUser() {
     const local = _constellationReadLocal(user);
     constellationState.domains = local.domains;
     constellationState.nodes = local.nodes;
+    // Snapshot of what this device already had — the one-time migration reads it.
+    constellationState.pendingLocal = local;
+    constellationState.migrationChecked = false;
+    constellationState.migrationPending = false;
+    constellationState.migrationKeepLocal = false;
     _constellationEnsureActiveDomain();
 
     constellationState.subscribed = true;
     _constellationSubscribe();
     _constellationBindStatic();
     renderConstellationView();
+    _constellationSyncZoomControls();
 }
 
 function constellationHandleSettingsChange() {
     const enabled = constellationIsEnabled();
+    // Keep the fast local mirror honest with the authoritative settings doc.
+    if (_constellationIsSelf()) {
+        const settings = _constellationEffectiveSettings();
+        if (settings && typeof settings.enableConstellation === 'boolean') {
+            _constellationWriteSettingCache(_constellationUser(), settings.enableConstellation);
+        }
+    }
     constellationApplyNavVisibility(enabled);
     if (!enabled) {
         if (constellationState.subscribed || constellationState.enabled) {
@@ -1053,13 +1153,20 @@ function _constellationFirestoreReady() {
 function _constellationSubscribe() {
     if (!_constellationFirestoreReady()) {
         constellationState.localOnly = true;
-        _constellationSetSaveStatus('Local mode · saved on this device', 'warn');
         return;
     }
     const user = constellationState.user;
     try {
         const domainUnsub = db.collection('skillDomains').where('user', '==', user).onSnapshot(snapshot => {
             if (constellationState.user !== user) return;
+            // First Firestore answer for this user: hand local work over once.
+            if (snapshot.empty && _constellationSeedFromLocalOnce(user)) {
+                constellationState.localOnly = false;
+                return;
+            }
+            // Migration is a first-load-only path: a later empty snapshot means
+            // the operator really deleted everything and must stay empty.
+            constellationState.migrationChecked = true;
             const domains = [];
             snapshot.forEach(doc => {
                 const data = doc.data() || {};
@@ -1075,12 +1182,15 @@ function _constellationSubscribe() {
             renderConstellationView({ skipDrawer: true });
         }, error => {
             constellationState.localOnly = true;
-            _constellationSetSaveStatus('Offline · local cache active', 'warn');
         });
         constellationState.listeners.push(domainUnsub);
 
         const nodeUnsub = db.collection('skillNodes').where('user', '==', user).onSnapshot(snapshot => {
             if (constellationState.user !== user) return;
+            // A first-run migration (or one that failed offline) owns this
+            // device's nodes — an empty echo must not wipe them.
+            if (snapshot.empty && (constellationState.migrationPending || constellationState.migrationKeepLocal)) return;
+            if (!snapshot.empty) constellationState.migrationKeepLocal = false;
             const previousById = new Map(constellationState.nodes.map(node => [node.id, node]));
             const nodes = [];
             snapshot.forEach(doc => {
@@ -1100,13 +1210,89 @@ function _constellationSubscribe() {
             renderConstellationView({ skipDrawer: true });
         }, error => {
             constellationState.localOnly = true;
-            _constellationSetSaveStatus('Offline · local cache active', 'warn');
         });
         constellationState.listeners.push(nodeUnsub);
     } catch (e) {
         constellationState.localOnly = true;
-        _constellationSetSaveStatus('Local mode · saved on this device', 'warn');
     }
+}
+
+
+// ----------------------------------------------------------------------------
+// ONE-TIME LOCAL → FIRESTORE MIGRATION (nothing already created is lost)
+// ----------------------------------------------------------------------------
+
+function _constellationMigrationFlagKey(user) {
+    return `${CONSTELLATION_LOCAL_PREFIX}_migrated_${user}`;
+}
+
+function _constellationHasMigrated(user) {
+    if (!user) return true;
+    const settings = _constellationEffectiveSettings();
+    if (settings && settings.constellationMigratedAt) return true;
+    if (typeof localStorage === 'undefined') return false;
+    try { return localStorage.getItem(_constellationMigrationFlagKey(user)) === 'true'; } catch (e) { return false; }
+}
+
+/**
+ * Copies this device's Constellation into Firestore exactly once — only when
+ * the signed-in operator's server-side domains collection is still empty.
+ * Returns true when the in-memory local copy must be preserved (migration
+ * queued or already in flight), so the empty echo never clears the canvas.
+ */
+function _constellationSeedFromLocalOnce(user) {
+    if (!user || user !== constellationState.user) return false;
+    if (constellationState.migrationPending) return true;
+    if (constellationState.migrationChecked) return false;
+    constellationState.migrationChecked = true;
+    // Spectators and signed-out scopes never write.
+    if (!_constellationIsSelf() || _constellationReadOnly()) return false;
+    if (!_constellationFirestoreReady() || typeof db.batch !== 'function') return false;
+    if (_constellationHasMigrated(user)) return false;
+
+    const local = constellationState.pendingLocal || _constellationReadLocal(user);
+    const domains = (local && Array.isArray(local.domains)) ? local.domains : [];
+    const nodes = (local && Array.isArray(local.nodes)) ? local.nodes : [];
+    if (!domains.length) {
+        // Nodes without a domain cannot be attached to anything — keep them.
+        if (nodes.length) constellationState.migrationKeepLocal = true;
+        return false;
+    }
+    constellationState.migrationPending = true;
+    _constellationMigrateLocalState(user, domains, nodes)
+        .catch(() => { constellationState.migrationKeepLocal = true; })
+        .finally(() => { constellationState.migrationPending = false; });
+    return true;
+}
+
+/** Single-batch hand-off (chunked only if a map ever exceeds 450 writes). */
+async function _constellationMigrateLocalState(user, domains, nodes) {
+    const domainIds = new Set(domains.map(domain => domain.id));
+    const operations = [
+        ...domains.map(domain => ({ collection: 'skillDomains', id: domain.id, data: _constellationDomainDoc(domain, user) })),
+        ...nodes
+            .filter(node => node && node.id && domainIds.has(node.domainId))
+            .map(node => ({ collection: 'skillNodes', id: node.id, data: _constellationNodeDoc(node, user) }))
+    ];
+    const stamp = new Date().toISOString();
+    for (let index = 0; index < operations.length; index += 450) {
+        const batch = db.batch();
+        operations.slice(index, index + 450).forEach(operation => {
+            batch.set(db.collection(operation.collection).doc(operation.id), { ...operation.data, migratedAt: stamp }, { merge: true });
+        });
+        await batch.commit();
+    }
+    await _constellationMarkMigrated(user);
+}
+
+/** Marks the hand-off in both the fast local cache and the settings document. */
+async function _constellationMarkMigrated(user) {
+    if (!user) return;
+    try { localStorage.setItem(_constellationMigrationFlagKey(user), 'true'); } catch (e) {}
+    if (!_constellationFirestoreReady()) return;
+    try {
+        await db.collection('settings').doc(user).set({ constellationMigratedAt: new Date().toISOString() }, { merge: true });
+    } catch (e) {}
 }
 
 
@@ -1114,10 +1300,10 @@ function _constellationSubscribe() {
 // WRITE PIPELINE — optimistic state, debounced text, atomic batches
 // ----------------------------------------------------------------------------
 
-function _constellationNodeDoc(node) {
+function _constellationNodeDoc(node, user = constellationState.user) {
     const now = new Date().toISOString();
     return {
-        user: constellationState.user,
+        user: user,
         domainId: node.domainId,
         parentId: node.parentId || null,
         title: node.title,
@@ -1133,27 +1319,14 @@ function _constellationNodeDoc(node) {
     };
 }
 
-function _constellationDomainDoc(domain) {
+function _constellationDomainDoc(domain, user = constellationState.user) {
     return {
-        user: constellationState.user,
+        user: user,
         name: domain.name,
         accentColor: domain.accentColor,
         order: domain.order,
         createdAt: domain.createdAt || new Date().toISOString()
     };
-}
-
-function _constellationSetSaveStatus(text, tone) {
-    const el = (typeof $ === 'function') ? $('constellation-save-status') : null;
-    if (!el) return;
-    el.innerText = text;
-    const tones = {
-        saving: 'text-[10px] font-mono font-bold text-amber-300',
-        saved: 'text-[10px] font-mono font-bold text-emerald-400',
-        warn: 'text-[10px] font-mono font-bold text-amber-300',
-        error: 'text-[10px] font-mono font-bold text-rose-400'
-    };
-    el.className = `constellation-save-status ${tones[tone] || tones.saved}`;
 }
 
 function _constellationCanEdit(showMessage = true) {
@@ -1196,7 +1369,6 @@ function _constellationCancelSave(nodeId) {
 }
 
 function _constellationQueueNodeSave(nodeId) {
-    _constellationSetSaveStatus('Saving…', 'saving');
     _constellationCancelSave(nodeId);
     const timer = setTimeout(() => {
         constellationState.saveTimers.delete(nodeId);
@@ -1209,18 +1381,12 @@ function _constellationQueueNodeSave(nodeId) {
 async function _constellationPersistNode(node, options = {}) {
     if (!node) return false;
     _constellationPersistLocalCache();
-    _constellationSetSaveStatus('Saving…', 'saving');
+    // Capture the owner before the await so a mid-flight user switch can never
+    // stamp this node with the next user's id.
     const nodeUser = constellationState.user;
-    const ok = await _constellationWriteDoc('skillNodes', node.id, _constellationNodeDoc(node));
+    const ok = await _constellationWriteDoc('skillNodes', node.id, _constellationNodeDoc(node, nodeUser));
     if (constellationState.user !== nodeUser) return ok;
     _constellationPersistLocalCache();
-    if (ok) {
-        _constellationSetSaveStatus('Saved ✓', 'saved');
-    } else if (constellationState.localOnly) {
-        _constellationSetSaveStatus('Saved locally ✓', 'warn');
-    } else {
-        _constellationSetSaveStatus('Save failed', 'error');
-    }
     return ok;
 }
 
@@ -1304,7 +1470,8 @@ async function handleToggleConstellation(isChecked) {
     }
     const enabled = Boolean(isChecked);
     if (typeof userSettings !== 'undefined' && userSettings) userSettings.enableConstellation = enabled;
-    try { localStorage.setItem(CONSTELLATION_SETTING_KEY, String(enabled)); } catch (e) {}
+    // Fast local mirror first, then the authoritative Firestore settings write.
+    _constellationWriteSettingCache(typeof loggedInUser !== 'undefined' ? loggedInUser : null, enabled);
     if (typeof duoPresenceData !== 'undefined' && duoPresenceData && duoPresenceData[loggedInUser]) {
         duoPresenceData[loggedInUser].settings = duoPresenceData[loggedInUser].settings || {};
         duoPresenceData[loggedInUser].settings.enableConstellation = enabled;
@@ -1593,7 +1760,7 @@ async function constellationAddDomain() {
     _constellationRememberActiveDomain();
     _constellationPersistLocalCache();
     renderConstellationView();
-    const ok = await _constellationWriteDoc('skillDomains', domain.id, _constellationDomainDoc(domain));
+    await _constellationWriteDoc('skillDomains', domain.id, _constellationDomainDoc(domain));
     if (typeof playTone === 'function') playTone('save');
     if (typeof showToast === 'function') {
         showToast({
@@ -1604,7 +1771,6 @@ async function constellationAddDomain() {
             duration: 2200
         });
     }
-    if (!ok) _constellationSetSaveStatus('Saved locally ✓', 'warn');
 }
 
 async function constellationRenameDomain() {
@@ -1622,12 +1788,11 @@ async function constellationRenameDomain() {
     domain.name = name;
     _constellationPersistLocalCache();
     renderConstellationView();
-    const ok = await _constellationWriteDoc('skillDomains', domain.id, { name, user: constellationState.user });
+    await _constellationWriteDoc('skillDomains', domain.id, { name, user: constellationState.user });
     if (typeof playTone === 'function') playTone('save');
     if (typeof showToast === 'function') {
         showToast({ title: '✎ Renamed', subtitle: escapeHtml(name), icon: '✦', tier: 'silver', duration: 2000 });
     }
-    if (!ok) _constellationSetSaveStatus('Saved locally ✓', 'warn');
 }
 
 async function constellationRequestDeleteDomain() {
@@ -1661,12 +1826,12 @@ async function constellationRequestDeleteDomain() {
     _constellationRememberActiveDomain();
     _constellationPersistLocalCache();
     renderConstellationView();
-    const ok = await _constellationCommitDomainDelete(domain.id, nodeIds);
+    await _constellationCommitDomainDelete(domain.id, nodeIds);
     if (typeof playTone === 'function') playTone('delete');
     if (typeof showToast === 'function') {
         showToast({
             title: '🗑 Domain deleted',
-            subtitle: `${nodeIds.length} removed${ok ? '' : ' locally'}`,
+            subtitle: `${nodeIds.length} removed`,
             icon: '🗑',
             tier: 'bronze',
             duration: 2400
@@ -1911,19 +2076,19 @@ async function constellationRequestDeleteNode() {
             plan.updateIds.forEach(id => _constellationFlashNode(id));
         });
     }
-    const ok = await _constellationCommitNodePlan(plan);
+    await _constellationCommitNodePlan(plan);
     if (typeof playTone === 'function') playTone('delete');
 
     if (typeof showToast === 'function') {
         const parentTitle = plan.reparentTo ? ((_constellationFindNode(plan.reparentTo) || {}).title || 'root') : 'root';
         const promotedTitle = plan.promotedId ? ((_constellationFindNode(plan.promotedId) || {}).title || 'root') : null;
         const subtitle = plan.mode === 'branch'
-            ? `${plan.deleteIds.length} removed${ok ? '' : ' locally'}`
+            ? `${plan.deleteIds.length} removed`
             : plan.mode === 'promote' && promotedTitle
                 ? `${plan.updates.length} kept · ${promotedTitle}`
                 : plan.updateIds.length
                     ? `${plan.updateIds.length} re-attached → ${parentTitle}`
-                    : `${plan.deleteIds.length} removed${ok ? '' : ' locally'}`;
+                    : `${plan.deleteIds.length} removed`;
         showToast({ title: '🗑 Deleted', subtitle, icon: '🗑', tier: 'bronze', duration: 2400 });
     }
 }
@@ -2285,27 +2450,29 @@ function _constellationRenderDomainBar() {
 function _constellationRenderFilters() {
     const search = (typeof $ === 'function') ? $('constellation-search') : null;
     if (search && document.activeElement !== search) search.value = constellationState.search;
-    document.querySelectorAll('#constellation-stage-filters [data-stage]').forEach(button => {
-        const isActive = button.dataset.stage === constellationState.stageFilter;
-        button.classList.toggle('is-active', isActive);
-        button.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-    });
+    const select = (typeof $ === 'function') ? $('constellation-stage-filter') : null;
+    if (select && select.value !== constellationState.stageFilter) {
+        select.value = constellationState.stageFilter;
+    }
 }
 
 /**
- * Search / stage-filter changes only ever toggle `.is-dimmed` on cards that are
+ * Search / stage-filter changes only ever toggle classes on cards that are
  * already in the DOM — the canvas is never rebuilt, so typing stays at 60fps.
+ * Matching cards get `.is-stage-match`, everything else fades out gently.
  */
 function _constellationApplyNodeClasses() {
     const nodesEl = (typeof $ === 'function') ? $('constellation-nodes') : null;
     if (!nodesEl || !nodesEl.querySelectorAll) return;
-    const hasFilter = Boolean(String(constellationState.search || '').trim())
-        || constellationState.stageFilter !== 'all';
+    const stageActive = constellationState.stageFilter !== 'all';
+    const hasFilter = Boolean(String(constellationState.search || '').trim()) || stageActive;
     nodesEl.querySelectorAll('.constellation-node[data-node-id]').forEach(card => {
         const node = _constellationFindNode(card.getAttribute('data-node-id'));
         if (!node) return;
         const dimmed = hasFilter && !constellationNodeMatches(node, constellationState.search, constellationState.stageFilter);
+        const stageMatch = stageActive && constellationNodeMatches(node, '', constellationState.stageFilter);
         card.classList.toggle('is-dimmed', dimmed);
+        card.classList.toggle('is-stage-match', stageMatch);
     });
 }
 
@@ -2315,7 +2482,8 @@ function constellationSetSearch(value) {
 }
 
 function constellationSetStageFilter(filter) {
-    constellationState.stageFilter = ['all', 'drilling', 'reliable', 'keystones'].includes(filter) ? filter : 'all';
+    const allowed = ['all', 'spark', 'drilling', 'reliable', 'keystones'];
+    constellationState.stageFilter = allowed.includes(filter) ? filter : 'all';
     _constellationRenderFilters();
     _constellationApplyNodeClasses();
 }
@@ -2466,17 +2634,19 @@ function _constellationRenderCanvas() {
         : new Map();
     const nextPositions = new Map();
     const hasFilter = Boolean(constellationState.search.trim()) || constellationState.stageFilter !== 'all';
+    const stageActive = constellationState.stageFilter !== 'all';
     nodesEl.innerHTML = nodes.map(node => {
         const pos = layout.positions.get(node.id);
         if (!pos) return '';
         const stage = constellationNormalizeStage(node.stage);
         const meta = constellationStageMeta(stage);
         const dimmed = hasFilter && !constellationNodeMatches(node, constellationState.search, constellationState.stageFilter);
+        const stageMatch = stageActive && constellationNodeMatches(node, '', constellationState.stageFilter);
         const focused = constellationState.focusModeId === node.id;
         const left = _constellationRound(padding + pos.x - layout.cardWidth / 2);
         const top = _constellationRound(padding + pos.y - layout.cardHeight / 2);
         nextPositions.set(node.id, { left, top });
-        return `<div class="constellation-node stage-${stage} ${node.pinned ? 'is-pinned' : ''} ${dimmed ? 'is-dimmed' : ''} ${focused ? 'is-focused' : ''}" data-node-id="${escapeHtml(node.id)}" data-stage="${stage}" data-depth="${pos.depth}" style="left:${left}px;top:${top}px;width:${layout.cardWidth}px;height:${layout.cardHeight}px">
+        return `<div class="constellation-node stage-${stage} ${node.pinned ? 'is-pinned' : ''} ${dimmed ? 'is-dimmed' : ''} ${stageMatch ? 'is-stage-match' : ''} ${focused ? 'is-focused' : ''}" data-node-id="${escapeHtml(node.id)}" data-stage="${stage}" data-depth="${pos.depth}" style="left:${left}px;top:${top}px;width:${layout.cardWidth}px;height:${layout.cardHeight}px">
             <button type="button" class="constellation-node-hit" onclick="constellationNodeClick(event, ${_constellationJsArg(node.id)})" aria-label="Open ${escapeHtml(node.title)}">
                 <div class="constellation-node-top">
                     <span class="constellation-stage-chip">${meta.name}</span>
@@ -2624,9 +2794,31 @@ function _constellationApplyViewportTransform(animate) {
         constellationState.appliedTransform = transform;
         stageEl.style.transform = transform;
     }
-    const label = $('constellation-zoom-label');
-    const text = `${Math.round(constellationState.view.scale * 100)}%`;
-    if (label && label.innerText !== text) label.innerText = text;
+    _constellationSyncZoomControls();
+}
+
+/**
+ * Single source of truth for the bottom-right HUD: the slider handle, its
+ * filled track and the clickable percentage readout always mirror the live
+ * camera scale, no matter how the zoom was driven (slider, wheel, pinch, Center).
+ */
+function _constellationSyncZoomControls() {
+    const percent = Math.round(constellationState.view.scale * 100);
+    const label = (typeof $ === 'function') ? $('constellation-zoom-label') : null;
+    if (label) {
+        const text = `${percent}%`;
+        if (label.innerText !== text) label.innerText = text;
+        label.setAttribute('title', `Reset to 100% · ${text}`);
+    }
+    const slider = (typeof $ === 'function') ? $('constellation-zoom-slider') : null;
+    if (!slider) return;
+    const min = _constellationNumber(slider.min, Math.round(CONSTELLATION_ZOOM_MIN * 100));
+    const max = _constellationNumber(slider.max, Math.round(CONSTELLATION_ZOOM_MAX * 100));
+    const clamped = Math.round(_constellationClamp(percent, min, max));
+    if (Number(slider.value) !== clamped) slider.value = String(clamped);
+    const ratio = max > min ? (clamped - min) / (max - min) : 0;
+    slider.style.setProperty('--constellation-zoom-fill', `${_constellationRound(ratio * 100)}%`);
+    slider.setAttribute('aria-valuetext', `${percent}%`);
 }
 
 /**
@@ -2654,43 +2846,62 @@ function _constellationScheduleViewportTransform(animate) {
     }
 }
 
-function _constellationSetScaleAround(nextScale, px, py, animate) {
-    const clamped = _constellationClamp(nextScale, CONSTELLATION_ZOOM_MIN, CONSTELLATION_ZOOM_MAX);
-    const current = constellationState.view;
-    if (Math.abs(clamped - current.scale) < 0.0005) return;
-    const worldX = (px - current.panX) / current.scale;
-    const worldY = (py - current.panY) / current.scale;
-    constellationState.view = {
+/**
+ * Pure viewport zoom math: scales around a fixed screen point (the slider uses
+ * the exact viewport centre) while keeping that point stationary. Pan is
+ * adjusted proportionally to the zoom ratio, so nothing drifts toward the
+ * top-left corner. Exported for the unit tests.
+ */
+function constellationScaleAround(view, nextScale, px, py) {
+    const current = (view && typeof view === 'object') ? view : { scale: 1, panX: 0, panY: 0 };
+    const currentScale = _constellationNumber(current.scale, 1) || 1;
+    const clamped = _constellationClamp(_constellationNumber(nextScale, currentScale), CONSTELLATION_ZOOM_MIN, CONSTELLATION_ZOOM_MAX);
+    const anchorX = _constellationNumber(px, 0);
+    const anchorY = _constellationNumber(py, 0);
+    const worldX = (anchorX - _constellationNumber(current.panX, 0)) / currentScale;
+    const worldY = (anchorY - _constellationNumber(current.panY, 0)) / currentScale;
+    return {
         scale: clamped,
-        panX: px - worldX * clamped,
-        panY: py - worldY * clamped
+        panX: anchorX - worldX * clamped,
+        panY: anchorY - worldY * clamped
     };
+}
+
+function _constellationSetScaleAround(nextScale, px, py, animate) {
+    const current = constellationState.view;
+    const next = constellationScaleAround(current, nextScale, px, py);
+    if (Math.abs(next.scale - current.scale) < 0.0005) return;
+    constellationState.view = next;
     _constellationScheduleViewportTransform(Boolean(animate));
 }
 
-function constellationZoomStep(direction) {
+/**
+ * Slider drag: zoom around the exact viewport centre (never the top-left
+ * corner). Pan is recomputed from the zoom ratio, so the constellation stays
+ * centred on screen while the handle travels from 40% to 160%.
+ */
+function constellationSetZoomPercent(value) {
+    const viewport = _constellationViewport();
+    if (!viewport || !constellationState.layout) {
+        // Nothing to zoom yet — snap the handle back to the live camera.
+        _constellationSyncZoomControls();
+        return;
+    }
+    const w = viewport.clientWidth;
+    const h = viewport.clientHeight;
+    if (w < 40 || h < 40) return;
+    const percent = _constellationClamp(_constellationNumber(value, 100), CONSTELLATION_ZOOM_MIN * 100, CONSTELLATION_ZOOM_MAX * 100);
+    _constellationSetScaleAround(percent / 100, w / 2, h / 2, false);
+}
+
+/** Clicking the percentage readout snaps the camera back to 100%. */
+function constellationResetZoom() {
     const viewport = _constellationViewport();
     if (!viewport || !constellationState.layout) return;
     const w = viewport.clientWidth;
     const h = viewport.clientHeight;
-    const factor = direction > 0 ? 1.14 : 1 / 1.14;
-    _constellationSetScaleAround(constellationState.view.scale * factor, w / 2, h / 2, true);
-}
-
-function constellationResetZoom() {
-    const viewport = _constellationViewport();
-    const layout = constellationState.layout;
-    if (!viewport || !layout) return;
-    const w = viewport.clientWidth;
-    const h = viewport.clientHeight;
-    const contentW = layout.width + CONSTELLATION_PADDING * 2;
-    const contentH = layout.height + CONSTELLATION_PADDING * 2;
-    constellationState.view = {
-        scale: 1,
-        panX: (w - contentW) / 2,
-        panY: Math.max(16, (h - contentH) / 2)
-    };
-    _constellationApplyViewportTransform(true);
+    if (w < 40 || h < 40) return;
+    _constellationSetScaleAround(1, w / 2, h / 2, true);
 }
 
 /**
@@ -3036,9 +3247,35 @@ function _constellationOnWheel(event) {
     event.preventDefault();
     const px = event.clientX - rect.left;
     const py = event.clientY - rect.top;
-    const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
-    const nextScale = constellationState.view.scale * Math.exp(-delta * 0.0015);
+    const unit = event.deltaMode === 1 ? 16 : (event.deltaMode === 2 ? rect.height : 1);
+    const delta = event.deltaY * unit;
+    // Trackpad pinch arrives as a ctrl-modified wheel with small deltas, so it
+    // gets a stronger factor and still lands on the same single transform path.
+    const intensity = event.ctrlKey ? 0.01 : 0.0015;
+    const nextScale = constellationState.view.scale * Math.exp(-delta * intensity);
     _constellationSetScaleAround(nextScale, px, py, false);
+}
+
+/** Safari trackpad pinch: GestureEvent.scale is relative to the gesture start. */
+function _constellationOnGestureStart(event) {
+    if (!constellationState.layout) return;
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    constellationState.pinch = { scale: constellationState.view.scale };
+}
+
+function _constellationOnGestureChange(event) {
+    const origin = constellationState.pinch;
+    if (!constellationState.layout || !origin) return;
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    const rect = _constellationViewportRect();
+    if (!rect) return;
+    const factor = _constellationNumber(event && event.scale, 1);
+    _constellationSetScaleAround(origin.scale * factor, rect.width / 2, rect.height / 2, false);
+}
+
+function _constellationOnGestureEnd(event) {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    constellationState.pinch = null;
 }
 
 // ----------------------------------------------------------------------------
@@ -3656,6 +3893,13 @@ function _constellationBindStatic() {
         viewport.addEventListener('pointerup', _constellationEndPointer);
         viewport.addEventListener('pointercancel', _constellationEndPointer);
         viewport.addEventListener('wheel', _constellationOnWheel, { passive: false });
+        // Safari trackpad pinch only fires GestureEvents (Chrome reports a
+        // ctrl-modified wheel, already handled above).
+        if ('ongesturestart' in viewport) {
+            viewport.addEventListener('gesturestart', _constellationOnGestureStart, { passive: false });
+            viewport.addEventListener('gesturechange', _constellationOnGestureChange, { passive: false });
+            viewport.addEventListener('gestureend', _constellationOnGestureEnd, { passive: false });
+        }
     }
 
     // Releases can land outside the viewport once a hold has begun.
@@ -4358,7 +4602,6 @@ function _constellationHandlePaste(event) {
 async function _constellationAddProofImage(file) {
     const node = _constellationSelectedNode();
     if (!node) return;
-    _constellationSetSaveStatus('Compressing proof…', 'saving');
     let result = null;
     try {
         result = await _constellationCompressImage(file);
@@ -4366,7 +4609,6 @@ async function _constellationAddProofImage(file) {
         result = null;
     }
     if (!result) {
-        _constellationSetSaveStatus('Proof not saved', 'error');
         if (typeof showToast === 'function') {
             showToast({
                 title: '📎 Unreadable image',
@@ -4379,7 +4621,6 @@ async function _constellationAddProofImage(file) {
         return;
     }
     if (!result.withinBounds) {
-        _constellationSetSaveStatus('Proof too heavy', 'error');
         if (typeof showToast === 'function') {
             showToast({
                 title: '📎 Too heavy',
@@ -4393,7 +4634,6 @@ async function _constellationAddProofImage(file) {
     }
     const used = _constellationTotalImageBytes(node);
     if (used + result.bytes > CONSTELLATION_IMAGE_BUDGET_BYTES) {
-        _constellationSetSaveStatus('Proof storage nearly full', 'warn');
         if (typeof showToast === 'function') {
             showToast({
                 title: '📎 Storage full',
@@ -4455,6 +4695,9 @@ if (typeof module !== 'undefined' && module.exports) {
         CONSTELLATION_SVG_NS,
         constellationNormalizeTabId,
         constellationResolveDropTarget,
+        constellationScaleAround,
+        CONSTELLATION_ZOOM_MIN,
+        CONSTELLATION_ZOOM_MAX,
         constellationNormalizeStage,
         constellationStageMeta,
         constellationNormalizeAccent,

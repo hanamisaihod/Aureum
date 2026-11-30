@@ -652,7 +652,6 @@
                         <div id="constellation-domain-pills" class="constellation-pill-group" role="group" aria-label="Skill domains"></div>
                         <button type="button" id="constellation-add-domain-btn" onclick="constellationAddDomain()" class="constellation-hud-pill is-add" title="New domain" aria-label="New domain">+</button>
                         <button type="button" id="constellation-create-root-btn" onclick="constellationOpenCreateRoot()" class="constellation-hud-pill is-accent">+ New Root</button>
-                        <span id="constellation-save-status" class="constellation-save-status text-[10px] font-mono font-bold text-emerald-400" aria-live="polite">Saved ✓</span>
                         <div id="constellation-domain-menu" class="constellation-domain-menu hidden">
                             <button type="button" onclick="constellationRenameDomain()">Rename</button>
                             <button type="button" onclick="constellationRequestDeleteDomain()">Delete</button>
@@ -663,20 +662,24 @@
                     <div class="constellation-hud-cluster constellation-hud-tr">
                         <label for="constellation-search" class="sr-only">Filter</label>
                         <input id="constellation-search" type="search" oninput="constellationSetSearch(this.value)" placeholder="Filter" autocomplete="off" class="constellation-search">
-                        <div id="constellation-stage-filters" class="constellation-pill-group" role="group" aria-label="Filter by stage">
-                            <button type="button" data-stage="all" onclick="constellationSetStageFilter('all')" class="constellation-filter-pill is-active" aria-pressed="true">All</button>
-                            <button type="button" data-stage="drilling" onclick="constellationSetStageFilter('drilling')" class="constellation-filter-pill" aria-pressed="false">Drilling</button>
-                            <button type="button" data-stage="reliable" onclick="constellationSetStageFilter('reliable')" class="constellation-filter-pill" aria-pressed="false">Reliable</button>
-                            <button type="button" data-stage="keystones" onclick="constellationSetStageFilter('keystones')" class="constellation-filter-pill" aria-pressed="false">Keystones</button>
+                        <div class="constellation-select-wrap">
+                            <label for="constellation-stage-filter" class="sr-only">Filter by stage</label>
+                            <select id="constellation-stage-filter" onchange="constellationSetStageFilter(this.value)" aria-label="Filter by stage" class="constellation-hud-select">
+                                <option value="all" selected>All Stages</option>
+                                <option value="spark">Spark</option>
+                                <option value="drilling">Drilling</option>
+                                <option value="reliable">Reliable</option>
+                                <option value="keystones">Keystones</option>
+                            </select>
                         </div>
                         <button type="button" onclick="constellationExit()" class="constellation-hud-pill is-icon" title="Exit" aria-label="Exit Constellation">✕</button>
                     </div>
 
                     <!-- HUD — zoom (bottom-right) -->
                     <div id="constellation-hud" class="constellation-hud" aria-label="Zoom controls">
-                        <button type="button" onclick="constellationZoomStep(-1)" aria-label="Zoom out">−</button>
                         <button type="button" id="constellation-zoom-label" onclick="constellationResetZoom()" title="Reset to 100%" aria-label="Reset zoom">100%</button>
-                        <button type="button" onclick="constellationZoomStep(1)" aria-label="Zoom in">+</button>
+                        <label for="constellation-zoom-slider" class="sr-only">Zoom</label>
+                        <input id="constellation-zoom-slider" type="range" min="40" max="160" step="1" value="100" oninput="constellationSetZoomPercent(this.value)" class="constellation-zoom-slider" aria-label="Zoom level" aria-valuetext="100%">
                         <span class="constellation-hud-divider" aria-hidden="true"></span>
                         <button type="button" onclick="constellationFitAll(true)" title="Center">Center</button>
                     </div>

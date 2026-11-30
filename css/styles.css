@@ -1228,6 +1228,16 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     z-index: 6;
 }
 .constellation-node.is-dimmed { opacity: 0.25; filter: saturate(0.35); }
+/* Stage filter highlight — a quiet golden ring on matching cards only. */
+.constellation-node.is-stage-match {
+    border-color: rgba(252, 211, 77, 0.62);
+    box-shadow: 0 16px 32px -20px rgba(0, 0, 0, 0.92), 0 0 26px -8px rgba(252, 211, 77, 0.65);
+}
+.constellation-node.is-stage-match .constellation-stage-chip {
+    color: #fcd34d;
+    border-color: rgba(252, 211, 77, 0.55);
+    background: rgba(252, 211, 77, 0.1);
+}
 .constellation-node.is-gliding {
     transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease, border-color 0.3s ease, box-shadow 0.3s ease;
     will-change: transform;
@@ -1734,21 +1744,39 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 }
 .constellation-domain-menu button:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
 
-.constellation-filter-pill {
-    padding: 0.36rem 0.7rem;
+.constellation-select-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+.constellation-select-wrap::after {
+    content: '▾';
+    position: absolute;
+    right: 0.62rem;
+    pointer-events: none;
+    font-size: 9px;
+    line-height: 1;
+    color: #94a3b8;
+}
+.constellation-hud-select {
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    padding: 0.4rem 1.65rem 0.4rem 0.8rem;
     border-radius: 9999px;
     font-size: 10px;
     font-weight: 900;
     letter-spacing: 0.02em;
-    color: #94a3b8;
-    background: transparent;
-    border: 1px solid transparent;
-    white-space: nowrap;
+    color: #e2e8f0;
+    background: rgba(2, 6, 23, 0.55);
+    border: 1px solid rgba(51, 65, 85, 0.8);
+    cursor: pointer;
     transition: color 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
 }
-.constellation-filter-pill:hover { color: #f8fafc; background: rgba(255, 255, 255, 0.06); }
-.constellation-filter-pill.is-active { color: var(--accent-primary); border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.1); }
-.constellation-filter-pill:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.constellation-hud-select:hover { color: #fff; background: rgba(255, 255, 255, 0.06); border-color: rgba(148, 163, 184, 0.5); }
+.constellation-hud-select:focus { outline: none; border-color: var(--accent-primary); }
+.constellation-hud-select:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.constellation-hud-select option { background: #0b1120; color: #e2e8f0; font-weight: 700; }
 
 .constellation-search {
     width: 104px;
@@ -1794,13 +1822,68 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 .constellation-hud button:hover { color: #fff; background: rgba(255, 255, 255, 0.08); border-color: rgba(148, 163, 184, 0.3); }
 .constellation-hud button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
 .constellation-hud-divider { width: 1px; height: 16px; background: rgba(51, 65, 85, 0.95); margin: 0 3px; }
-.constellation-save-status { padding: 0 0.35rem; white-space: nowrap; }
+
+/* Smooth viewport-centred zoom slider — handle + readout stay in sync with
+   wheel, trackpad pinch and the Center button. ---------------------------- */
+.constellation-zoom-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 108px;
+    height: 26px;
+    margin: 0 2px;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    --constellation-zoom-fill: 50%;
+}
+.constellation-zoom-slider::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 9999px;
+    background: linear-gradient(to right,
+        var(--accent-primary) 0%,
+        var(--accent-primary) var(--constellation-zoom-fill),
+        rgba(148, 163, 184, 0.28) var(--constellation-zoom-fill),
+        rgba(148, 163, 184, 0.28) 100%);
+}
+.constellation-zoom-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 12px;
+    height: 12px;
+    margin-top: -4.5px;
+    border-radius: 9999px;
+    background: #fcd34d;
+    border: 1px solid rgba(245, 158, 11, 0.9);
+    box-shadow: 0 0 10px rgba(252, 211, 77, 0.55);
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.constellation-zoom-slider:hover::-webkit-slider-thumb { transform: scale(1.15); box-shadow: 0 0 14px rgba(252, 211, 77, 0.75); }
+.constellation-zoom-slider::-moz-range-track {
+    height: 3px;
+    border-radius: 9999px;
+    background: rgba(148, 163, 184, 0.28);
+}
+.constellation-zoom-slider::-moz-range-progress {
+    height: 3px;
+    border-radius: 9999px;
+    background: var(--accent-primary);
+}
+.constellation-zoom-slider::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border-radius: 9999px;
+    background: #fcd34d;
+    border: 1px solid rgba(245, 158, 11, 0.9);
+    box-shadow: 0 0 10px rgba(252, 211, 77, 0.55);
+}
+.constellation-zoom-slider:focus { outline: none; }
+.constellation-zoom-slider:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; border-radius: 9999px; }
 
 @media (max-width: 640px) {
     .constellation-hud { right: 10px; bottom: 56px; }
     .constellation-search { width: 76px; }
     .constellation-search:focus { width: 116px; }
-    .constellation-save-status { display: none; }
+    .constellation-zoom-slider { width: 72px; }
 }
 
 

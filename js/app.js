@@ -9,6 +9,8 @@ auth.onAuthStateChanged(async u=>{
         loggedInUser=(u.uid==="ioxjbBLDH0NDLDWVoYCjq8p3PYU2"||u.email?.toLowerCase().includes("cream"))?'Cream':'North';
         viewedUser=loggedInUser;
         userSettings.role=loggedInUser==='Cream'?'author':'illustrator';
+        // Paint the Constellation sidebar from the per-user local cache first.
+        if(typeof constellationSeedSettingsFromCache==='function')constellationSeedSettingsFromCache(loggedInUser);
         initDuoHUDListeners();
         if(typeof initHudInfoPopup==='function')initHudInfoPopup();
         initRealtimeSettingsListener();initGlobalHeaderGlowListener();
