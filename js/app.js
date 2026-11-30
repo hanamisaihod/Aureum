@@ -278,6 +278,8 @@ function switchTab(t){
     const activePanel=$(`tab-${t}`)||$(`view-${t}`);
     if(activePanel)activePanel.classList.remove('hidden');
     activeTab=t;
+    // The Field Guide lives above the shell, so leaving the tab must close it.
+    if(t!=='constellation'&&typeof closeConstellationDrawer==='function'&&typeof constellationState!=='undefined'&&constellationState.selectedNodeId)closeConstellationDrawer();
     if(t==='forge'&&typeof applyGoalsTargetsLockUI==='function')applyGoalsTargetsLockUI();
     if(t==='sanctuary'&&typeof renderGuildActivityFeed==='function')renderGuildActivityFeed();
     if(t==='chronicles'&&typeof renderMonthlyPerformanceCodex==='function')renderMonthlyPerformanceCodex();

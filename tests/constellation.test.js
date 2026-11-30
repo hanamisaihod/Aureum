@@ -14,13 +14,16 @@ const {
     constellationNormalizeNode,
     constellationComputeStats,
     constellationComputeLayout,
-    constellationEdgePath,
+    constellationEdgeLine,
     constellationBuildEdges,
     constellationCollectDescendantIds,
     constellationPlanNodeDelete,
     constellationPlanDomainDelete,
     constellationNodeMatches,
-    constellationDataUrlBytes
+    constellationDataUrlBytes,
+    CONSTELLATION_RING_BASE,
+    CONSTELLATION_RING_GAP,
+    CONSTELLATION_CORE_RADIUS
 } = require('../js/constellation.js');
 
 function node(id, parentId = null, extra = {}) {
@@ -107,7 +110,13 @@ test('normalises domains with accent token fallbacks', () => {
     assert.equal(known.accentColor, 'sky');
 });
 
-test('layout places roots on tier 1 and children below their parent', () => {
+const RING_ONE = CONSTELLATION_RING_BASE + CONSTELLATION_RING_GAP;
+const distanceFromCentre = (layout, position) => Math.hypot(
+    position.x - layout.center.x,
+    position.y - layout.center.y
+);
+
+test('radial layout pins a lone root to the origin and orbits children outward', () => {
     const nodes = [node('root'), node('a', 'root'), node('b', 'root'), node('a1', 'a')];
     const layout = constellationComputeLayout(nodes);
 
@@ -117,17 +126,52 @@ test('layout places roots on tier 1 and children below their parent', () => {
     const b = layout.positions.get('b');
     const a1 = layout.positions.get('a1');
 
-    assert.equal(root.tier, 0);
-    assert.equal(a.tier, 1);
-    assert.equal(b.tier, 1);
-    assert.equal(a1.tier, 2);
-    assert.ok(a.y > root.y, 'child sits below the parent');
-    assert.ok(a1.y > a.y, 'grandchild sits below the child');
-    assert.ok(a.x + layout.cardWidth <= b.x, 'sibling subtrees never overlap');
-    assert.ok(layout.width >= layout.cardWidth * 2, 'two child subtrees widen the canvas');
+    // One root = the literal centre of the circle, dead-centre in the bounds.
+    assert.equal(root.x, layout.center.x);
+    assert.equal(root.y, layout.center.y);
+    assert.equal(root.radius, 0);
+    assert.equal(root.depth, 0);
+
+    assert.equal(a.depth, 1);
+    assert.equal(b.depth, 1);
+    assert.equal(a1.depth, 2);
+
+    // Children sit on the first orbital ring, grandchildren on the next one.
+    assert.ok(Math.abs(distanceFromCentre(layout, a) - RING_ONE) < 0.6, 'child radius === baseRadius + 1 * ringGap');
+    assert.ok(distanceFromCentre(layout, a1) > distanceFromCentre(layout, a), 'grandchildren orbit wider');
+    assert.ok(Math.abs(a.angle - b.angle) > 0.5, 'sibling wedges never collapse into each other');
+
+    // Every 2π is handed out exactly once from the root.
+    assert.ok(Math.abs(root.span - Math.PI * 2) < 1e-9);
+    assert.ok(Math.abs((a.span + b.span) - Math.PI * 2) < 1e-9);
 });
 
-test('layout degrades gracefully for orphans and cycles', () => {
+test('radial layout spreads multiple roots on the core circle with leaf-weighted wedges', () => {
+    const nodes = [
+        node('big'),
+        node('b1', 'big'),
+        node('b2', 'big'),
+        node('b3', 'big'),
+        node('deep', 'b1'),
+        node('tiny')
+    ];
+    const layout = constellationComputeLayout(nodes);
+    const big = layout.positions.get('big');
+    const tiny = layout.positions.get('tiny');
+
+    assert.equal(big.depth, 0);
+    assert.equal(tiny.depth, 0);
+    assert.ok(Math.abs(distanceFromCentre(layout, big) - CONSTELLATION_CORE_RADIUS) < 0.6, 'roots ride the core circle');
+    assert.ok(Math.abs(distanceFromCentre(layout, tiny) - CONSTELLATION_CORE_RADIUS) < 0.6);
+
+    // Three leaves vs one leaf: the fat branch earns three times the wedge.
+    assert.ok(big.span > tiny.span);
+    assert.ok(Math.abs(big.span - tiny.span * 3) < 1e-9);
+    assert.ok(layout.rings.includes(CONSTELLATION_CORE_RADIUS), 'the core circle is drawn as an orbit ring');
+    assert.deepEqual(layout.rings, [...layout.rings].sort((x, y) => x - y));
+});
+
+test('radial layout degrades gracefully for orphans and cycles', () => {
     const nodes = [node('root'), node('orphan', 'missing_parent'), node('x', 'y'), node('y', 'x')];
     const layout = constellationComputeLayout(nodes);
 
@@ -138,27 +182,37 @@ test('layout degrades gracefully for orphans and cycles', () => {
     layout.positions.forEach(position => {
         assert.ok(Number.isFinite(position.x));
         assert.ok(Number.isFinite(position.y));
+        assert.ok(Number.isFinite(position.angle));
+        assert.ok(Number.isFinite(position.radius));
     });
+    // Bounds stay symmetric so the orbit rings stay concentric with the canvas.
+    assert.ok(Math.abs(layout.center.x - layout.width / 2) < 0.001);
+    assert.ok(Math.abs(layout.center.y - layout.height / 2) < 0.001);
 });
 
-test('builds smooth cubic bezier connectors with keystone stage metadata', () => {
+test('builds straight razor connectors anchored to card centres', () => {
     const nodes = [node('root', null, { stage: 4 }), node('child', 'root', { stage: 2 })];
     const layout = constellationComputeLayout(nodes);
     const edges = constellationBuildEdges(nodes, layout);
+    const rootPos = layout.positions.get('root');
+    const childPos = layout.positions.get('child');
 
     assert.equal(edges.length, 1);
     assert.equal(edges[0].parentId, 'root');
     assert.equal(edges[0].childId, 'child');
     assert.equal(edges[0].parentStage, 4);
-    assert.match(edges[0].path, /^M .+ C .+, .+, .+$/);
+    assert.equal(edges[0].childStage, 2);
 
-    const direct = constellationEdgePath({ x: 10, y: 20 }, { x: 10, y: 120 });
-    assert.equal(direct, 'M 10 20 C 10 70, 10 70, 10 120');
+    // Centre-to-centre: the line starts and ends on both card centres.
+    assert.equal(edges[0].x1, rootPos.x);
+    assert.equal(edges[0].y1, rootPos.y);
+    assert.equal(edges[0].x2, childPos.x);
+    assert.equal(edges[0].y2, childPos.y);
+    assert.match(edges[0].path, /^M -?\d+(\.\d+)? -?\d+(\.\d+)? L -?\d+(\.\d+)? -?\d+(\.\d+)?$/);
 
-    // Both control points share the vertical midpoint, so the curve leaves the
-    // parent's bottom-center and enters the child's top-center perpendicularly.
-    const branched = constellationEdgePath({ x: 100, y: 0 }, { x: 40, y: 200 });
-    assert.equal(branched, 'M 100 0 C 100 100, 40 100, 40 200');
+    assert.equal(constellationEdgeLine({ x: 10, y: 20 }, { x: 10, y: 120 }), 'M 10 20 L 10 120');
+    assert.equal(constellationEdgeLine({ x: 100, y: 0 }, { x: 40, y: 200 }), 'M 100 0 L 40 200');
+    assert.equal(constellationEdgeLine(null, { x: 1, y: 2 }), '');
 });
 
 test('collects every descendant exactly once and survives cycles', () => {

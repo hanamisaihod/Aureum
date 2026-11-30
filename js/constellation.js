@@ -20,8 +20,9 @@ const CONSTELLATION_ACCENTS = Object.freeze(['gold', 'sky', 'emerald', 'rose', '
 const CONSTELLATION_MAX_PINNED = 2;
 const CONSTELLATION_CARD_WIDTH = 220;
 const CONSTELLATION_CARD_HEIGHT = 136;
-const CONSTELLATION_H_GAP = 38;
-const CONSTELLATION_V_GAP = 96;
+const CONSTELLATION_CORE_RADIUS = 150;   // inner core circle (multiple roots)
+const CONSTELLATION_RING_BASE = 200;     // first orbital ring
+const CONSTELLATION_RING_GAP = 240;      // distance between concentric rings
 const CONSTELLATION_PADDING = 110;
 const CONSTELLATION_ZOOM_MIN = 0.5;
 const CONSTELLATION_ZOOM_MAX = 1.5;
@@ -186,15 +187,27 @@ function constellationComputeStats(nodes, domainId) {
 }
 
 /**
- * Balanced auto-tiered tree layout. Roots sit on tier 1, children branch below
- * their parent, and each subtree is measured before placement so sibling cards
- * never overlap. Cycles and orphaned parentIds degrade gracefully to roots.
+ * Omni-directional radial "skill circle" layout.
+ *
+ * Roots live at the origin (a single root) or spread across an inner core
+ * circle when several exist. Every root owns an angular wedge of the full 2π
+ * proportional to the number of leaves in its branch, so a fat branch always
+ * gets a wider slice and wedges can never collide. Each child inherits a
+ * sub-wedge and sits on a concentric orbital ring at
+ * `radius = baseRadius + depth * ringGap`, measured from the origin.
+ *
+ * Returned coordinates are card *centres* in stage space, already shifted so
+ * the origin sits in the middle of the returned bounding box (orbit rings stay
+ * perfectly concentric with the canvas). Cycles and orphaned parentIds degrade
+ * gracefully to roots, exactly like the old tree planner did.
  */
 function constellationComputeLayout(nodes, options = {}) {
     const cardWidth = _constellationNumber(options.cardWidth, CONSTELLATION_CARD_WIDTH);
     const cardHeight = _constellationNumber(options.cardHeight, CONSTELLATION_CARD_HEIGHT);
-    const hGap = _constellationNumber(options.hGap, CONSTELLATION_H_GAP);
-    const vGap = _constellationNumber(options.vGap, CONSTELLATION_V_GAP);
+    const ringGap = Math.max(60, _constellationNumber(options.ringGap, CONSTELLATION_RING_GAP));
+    const baseRadius = Math.max(0, _constellationNumber(options.baseRadius, CONSTELLATION_RING_BASE));
+    const coreRadius = Math.max(0, _constellationNumber(options.coreRadius, CONSTELLATION_CORE_RADIUS));
+
     const list = (Array.isArray(nodes) ? nodes : []).filter(node => node && node.id);
     const byId = new Map();
     list.forEach(node => { if (!byId.has(node.id)) byId.set(node.id, node); });
@@ -230,99 +243,128 @@ function constellationComputeLayout(nodes, options = {}) {
     });
 
     const rootIds = Array.from(new Set(roots));
-    const widths = new Map();
-    const measure = (id, stack) => {
-        if (widths.has(id)) return widths.get(id);
-        if (stack.has(id)) return cardWidth;
+
+    // Leaf weight — wider branches earn wider wedges.
+    const weights = new Map();
+    const weight = (id, stack) => {
+        if (weights.has(id)) return weights.get(id);
+        if (stack.has(id)) return 1;
         stack.add(id);
         const kids = childIds.get(id) || [];
-        let width = cardWidth;
-        if (kids.length) {
-            let total = 0;
-            kids.forEach((kid, index) => { total += measure(kid, stack) + (index ? hGap : 0); });
-            width = Math.max(cardWidth, total);
-        }
+        let total = 0;
+        kids.forEach(kid => { total += weight(kid, stack); });
         stack.delete(id);
-        widths.set(id, width);
-        return width;
+        const value = Math.max(1, kids.length ? total : 1);
+        weights.set(id, value);
+        return value;
     };
-    rootIds.forEach(id => measure(id, new Set()));
+    rootIds.forEach(id => weight(id, new Set()));
+
+    // Depth + ring population decide how roomy each orbit has to be.
+    const depthOf = new Map(rootIds.map(id => [id, 0]));
+    const queue = [...rootIds];
+    while (queue.length) {
+        const id = queue.shift();
+        const depth = depthOf.get(id) || 0;
+        (childIds.get(id) || []).forEach(kid => {
+            if (depthOf.has(kid)) return;
+            depthOf.set(kid, depth + 1);
+            queue.push(kid);
+        });
+    }
+    const population = new Map();
+    depthOf.forEach(depth => population.set(depth, (population.get(depth) || 0) + 1));
+    const ringRadius = (depth) => {
+        const formula = baseRadius + depth * ringGap;
+        const count = population.get(depth) || 0;
+        // Circumference guard: dense rings grow so cards never touch.
+        const roomy = (count * (cardWidth + 20)) / (Math.PI * 2);
+        return _constellationRound(Math.max(formula, roomy));
+    };
 
     const positions = new Map();
-    const placed = new Set();
-    const place = (id, left, tier, stack) => {
-        if (placed.has(id) || stack.has(id)) return;
-        placed.add(id);
-        stack.add(id);
-        const width = widths.get(id) || cardWidth;
-        positions.set(id, { x: left + (width - cardWidth) / 2, y: tier * (cardHeight + vGap), tier });
+    const place = (id, depth, angleStart, angleEnd, radius) => {
+        const span = Math.max(0, angleEnd - angleStart);
+        const angle = angleStart + span / 2;
+        positions.set(id, {
+            x: radius * Math.cos(angle),
+            y: radius * Math.sin(angle),
+            angle,
+            span,
+            depth,
+            radius,
+            leaves: weights.get(id) || 1
+        });
         const kids = childIds.get(id) || [];
-        if (kids.length) {
-            let total = 0;
-            kids.forEach((kid, index) => { total += measure(kid, new Set()) + (index ? hGap : 0); });
-            let cursor = left + (width - total) / 2;
-            kids.forEach(kid => {
-                const kidWidth = measure(kid, new Set());
-                place(kid, cursor, tier + 1, stack);
-                cursor += kidWidth + hGap;
-            });
-        }
-        stack.delete(id);
+        if (!kids.length) return;
+        const total = kids.reduce((sum, kid) => sum + (weights.get(kid) || 1), 0) || 1;
+        const childRadius = ringRadius(depth + 1);
+        let cursor = angleStart;
+        kids.forEach(kid => {
+            const kidSpan = span * ((weights.get(kid) || 1) / total);
+            place(kid, depth + 1, cursor, cursor + kidSpan, childRadius);
+            cursor += kidSpan;
+        });
     };
 
-    let cursor = 0;
-    rootIds.forEach(id => {
-        place(id, cursor, 0, new Set());
-        cursor += (widths.get(id) || cardWidth) + hGap;
-    });
-
-    let minX = 0;
-    let minY = 0;
-    let maxX = 0;
-    let maxY = 0;
-    positions.forEach(pos => {
-        minX = Math.min(minX, pos.x);
-        minY = Math.min(minY, pos.y);
-        maxX = Math.max(maxX, pos.x + cardWidth);
-        maxY = Math.max(maxY, pos.y + cardHeight);
-    });
-    if (minX || minY) {
-        positions.forEach((pos, id) => positions.set(id, { ...pos, x: pos.x - minX, y: pos.y - minY }));
+    const totalWeight = rootIds.reduce((sum, id) => sum + (weights.get(id) || 1), 0) || 1;
+    let cursor = -Math.PI / 2;
+    if (rootIds.length === 1) {
+        // A lone root is the literal centre of the circle.
+        place(rootIds[0], 0, cursor, cursor + Math.PI * 2, 0);
+    } else {
+        rootIds.forEach(id => {
+            const span = (Math.PI * 2) * ((weights.get(id) || 1) / totalWeight);
+            place(id, 0, cursor, cursor + span, coreRadius);
+            cursor += span;
+        });
     }
+
+    // Symmetric bounds keep the origin dead-centre so the rings read true.
+    let halfWidth = cardWidth / 2;
+    let halfHeight = cardHeight / 2;
+    positions.forEach(pos => {
+        halfWidth = Math.max(halfWidth, Math.abs(pos.x) + cardWidth / 2);
+        halfHeight = Math.max(halfHeight, Math.abs(pos.y) + cardHeight / 2);
+    });
+    halfWidth = _constellationRound(halfWidth);
+    halfHeight = _constellationRound(halfHeight);
+    positions.forEach((pos, id) => positions.set(id, {
+        ...pos,
+        x: _constellationRound(pos.x + halfWidth),
+        y: _constellationRound(pos.y + halfHeight)
+    }));
+
+    const rings = new Set();
+    positions.forEach(pos => { if (pos.depth > 0 && pos.radius > 0) rings.add(pos.radius); });
+    if (rootIds.length > 1 && coreRadius > 0) rings.add(_constellationRound(coreRadius));
+
+    let maxDepth = 0;
+    positions.forEach(pos => { maxDepth = Math.max(maxDepth, pos.depth); });
 
     return {
         positions,
-        width: Math.max(cardWidth, maxX - minX),
-        height: Math.max(cardHeight, maxY - minY),
+        width: _constellationRound(halfWidth * 2),
+        height: _constellationRound(halfHeight * 2),
+        center: { x: halfWidth, y: halfHeight },
+        rings: Array.from(rings).sort((a, b) => a - b),
+        maxDepth,
         cardWidth,
         cardHeight,
         roots: rootIds
     };
 }
 
-/**
- * Smooth vertical cubic bezier between a parent's bottom-center and a child's
- * top-center. Both control points sit on the vertical midpoint so the curve
- * leaves/enters the cards perfectly perpendicular — no S-kinks, no drift.
- */
-function _constellationConnectorPath(startX, startY, endX, endY) {
-    const x1 = _constellationRound(startX);
-    const y1 = _constellationRound(startY);
-    const x2 = _constellationRound(endX);
-    const y2 = _constellationRound(endY);
-    const midY = _constellationRound(y1 + (y2 - y1) * 0.5);
-    return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-}
-
-function constellationEdgePath(from, to) {
+/** Straight, razor-sharp connector between two card centres. */
+function constellationEdgeLine(from, to) {
     if (!from || !to) return '';
-    return _constellationConnectorPath(from.x, from.y, to.x, to.y);
+    return `M ${_constellationRound(from.x)} ${_constellationRound(from.y)} L ${_constellationRound(to.x)} ${_constellationRound(to.y)}`;
 }
 
 /**
  * Pure, layout-only connector builder kept for unit tests and previews. The
- * live canvas measures rendered cards instead (redrawConstellationEdges), so
- * padding offsets or cards that grow with long rules can never drift.
+ * live canvas measures rendered cards instead (redrawConstellationEdges), so a
+ * card that grows with a longer title can never drift off its line.
  */
 function constellationBuildEdges(nodes, layout) {
     if (!layout || !layout.positions || typeof layout.positions.get !== 'function') return [];
@@ -340,14 +382,16 @@ function constellationBuildEdges(nodes, layout) {
             childId: id,
             parentStage: constellationNormalizeStage(parent.stage),
             childStage: constellationNormalizeStage(node.stage),
-            path: constellationEdgePath(
-                { x: parentPos.x + layout.cardWidth / 2, y: parentPos.y + layout.cardHeight },
-                { x: pos.x + layout.cardWidth / 2, y: pos.y }
-            )
+            x1: _constellationRound(parentPos.x),
+            y1: _constellationRound(parentPos.y),
+            x2: _constellationRound(pos.x),
+            y2: _constellationRound(pos.y),
+            path: constellationEdgeLine(parentPos, pos)
         });
     });
     return edges;
 }
+
 
 
 /** Recursive descendant ids, cycle-safe and excluding the node itself. */
@@ -473,7 +517,7 @@ const constellationState = {
     needsFit: true,
     focusNodeId: null,
     advancePromptOpen: false,
-    editSection: null,
+    editDraft: null,
     saveTimers: new Map(),
     drag: null,
     bound: false,
@@ -484,6 +528,11 @@ const constellationState = {
     edgeObserver: null,
     observedEdgeTargets: []
 };
+
+/** True when the open map belongs to someone else (spectator view). */
+function _constellationReadOnly() {
+    return Boolean(constellationState.readOnly) || !_constellationIsSelf();
+}
 
 
 // ----------------------------------------------------------------------------
@@ -650,7 +699,7 @@ function constellationTeardown(redirect = true) {
     constellationState.enabled = false;
     constellationState.selectedNodeId = null;
     constellationState.advancePromptOpen = false;
-    constellationState.editSection = null;
+    constellationState.editDraft = null;
     constellationState.drag = null;
     _constellationHideDrawer();
     constellationApplyNavVisibility(false);
@@ -845,7 +894,7 @@ function _constellationSetSaveStatus(text, tone) {
         warn: 'text-[10px] font-mono font-bold text-amber-300',
         error: 'text-[10px] font-mono font-bold text-rose-400'
     };
-    el.className = tones[tone] || tones.saved;
+    el.className = `constellation-save-status ${tones[tone] || tones.saved}`;
 }
 
 function _constellationCanEdit(showMessage = true) {
@@ -854,11 +903,11 @@ function _constellationCanEdit(showMessage = true) {
         if (showMessage && typeof showToast === 'function') {
             const name = (typeof getUserDisplayName === 'function') ? getUserDisplayName(_constellationUser()) : _constellationUser();
             showToast({
-                title: '🔒 Read-only Constellation',
-                subtitle: `You are viewing ${escapeHtml(name)}'s skill map. Switch back to your card to edit.`,
+                title: '🔒 Read-only',
+                subtitle: `${escapeHtml(name)} · view only`,
                 icon: '🔒',
                 tier: 'silver',
-                duration: 2600
+                duration: 2200
             });
         }
         return false;
@@ -1018,22 +1067,22 @@ async function handleToggleConstellation(isChecked) {
         constellationHandleSettingsChange();
         if (typeof showToast === 'function') {
             showToast({
-                title: '✦ Constellation Unlocked',
-                subtitle: 'Your Breakthrough Skill Map is now in the sidebar. Every Keystone starts as a Spark.',
+                title: '✦ Constellation',
+                subtitle: 'Unlocked',
                 icon: '✦',
                 tier: 'gold',
-                duration: 3200
+                duration: 2200
             });
         }
     } else {
         constellationTeardown(true);
         if (typeof showToast === 'function') {
             showToast({
-                title: '✦ Constellation Hidden',
-                subtitle: 'The skill map is safely tucked away. Re-enable it anytime in Forge → Modules.',
+                title: '🌙 Hidden',
+                subtitle: 'Constellation',
                 icon: '🌙',
                 tier: 'silver',
-                duration: 3000
+                duration: 2200
             });
         }
     }
@@ -1229,11 +1278,11 @@ async function constellationAddDomain() {
     if (typeof playTone === 'function') playTone('save');
     if (typeof showToast === 'function') {
         showToast({
-            title: '✦ Domain Forged',
-            subtitle: `${escapeHtml(domain.name)} is ready. Capture the first rule that makes it click.`,
+            title: '✦ Domain added',
+            subtitle: escapeHtml(domain.name),
             icon: '✦',
             tier: 'gold',
-            duration: 2600
+            duration: 2200
         });
     }
     if (!ok) _constellationSetSaveStatus('Saved locally ✓', 'warn');
@@ -1257,7 +1306,7 @@ async function constellationRenameDomain() {
     const ok = await _constellationWriteDoc('skillDomains', domain.id, { name, user: constellationState.user });
     if (typeof playTone === 'function') playTone('save');
     if (typeof showToast === 'function') {
-        showToast({ title: '✎ Domain Renamed', subtitle: `Now called “${escapeHtml(name)}”.`, icon: '✦', tier: 'silver', duration: 2200 });
+        showToast({ title: '✎ Renamed', subtitle: escapeHtml(name), icon: '✦', tier: 'silver', duration: 2000 });
     }
     if (!ok) _constellationSetSaveStatus('Saved locally ✓', 'warn');
 }
@@ -1270,10 +1319,10 @@ async function constellationRequestDeleteDomain() {
     const nodeIds = constellationPlanDomainDelete(constellationState.nodes, domain.id);
     const choice = await _constellationConfirm({
         title: `Delete “${domain.name}”?`,
-        body: `This removes the domain and <strong class="text-slate-200">${nodeIds.length}</strong> breakthrough${nodeIds.length === 1 ? '' : 's'} in one atomic batch. Other domains stay untouched.`,
+        body: `<strong class="text-slate-200">${nodeIds.length}</strong> breakthrough${nodeIds.length === 1 ? '' : 's'} removed with it`,
         options: [
-            { value: 'delete', label: 'Delete domain + its breakthroughs', hint: 'This cannot be undone.', tone: 'danger' },
-            { value: null, label: 'Cancel', hint: 'Keep the constellation intact.', tone: 'ghost' }
+            { value: 'delete', label: 'Delete domain', hint: 'Cannot be undone', tone: 'danger' },
+            { value: null, label: 'Cancel', tone: 'ghost' }
         ]
     });
     if (choice !== 'delete') return;
@@ -1297,11 +1346,11 @@ async function constellationRequestDeleteDomain() {
     if (typeof playTone === 'function') playTone('delete');
     if (typeof showToast === 'function') {
         showToast({
-            title: '🗑 Domain Deleted',
-            subtitle: `${escapeHtml(domain.name)} and ${nodeIds.length} breakthrough${nodeIds.length === 1 ? '' : 's'} removed ${ok ? 'from the cloud' : 'locally'}.`,
+            title: '🗑 Domain deleted',
+            subtitle: `${nodeIds.length} removed${ok ? '' : ' locally'}`,
             icon: '🗑',
             tier: 'bronze',
-            duration: 2800
+            duration: 2400
         });
     }
 }
@@ -1350,7 +1399,7 @@ async function _constellationCreateNode(parentId, presetTitle) {
     const domain = _constellationActiveDomain();
     if (!domain) {
         if (typeof showToast === 'function') {
-            showToast({ title: '✦ Pick a domain first', subtitle: 'Add or select a skill domain to plant this breakthrough.', icon: '✦', tier: 'silver', duration: 2400 });
+            showToast({ title: '✦ Pick a domain', subtitle: '', icon: '✦', tier: 'silver', duration: 2200 });
         }
         return null;
     }
@@ -1372,21 +1421,9 @@ async function _constellationCreateNode(parentId, presetTitle) {
     _constellationPersistLocalCache();
     renderConstellationView();
     await _constellationWriteDoc('skillNodes', node.id, _constellationNodeDoc(node));
-    openConstellationNode(node.id);
+    // A brand-new node opens straight into Edit Mode so the title can be typed.
+    openConstellationNode(node.id, { edit: true });
     if (typeof playTone === 'function') playTone('save');
-    if (typeof showToast === 'function') {
-        showToast({
-            title: '✦ Spark Planted',
-            subtitle: `“${escapeHtml(node.title)}” is now a Spark. Capture the rule that made it click.`,
-            icon: '✦',
-            tier: 'gold',
-            duration: 2400
-        });
-    }
-    setTimeout(() => {
-        const input = $('constellation-node-title');
-        if (input) { input.focus(); try { input.select(); } catch (e) {} }
-    }, 220);
     return node;
 }
 
@@ -1410,11 +1447,11 @@ async function constellationTogglePin() {
         if (pinnedInDomain.length >= CONSTELLATION_MAX_PINNED) {
             if (typeof showToast === 'function') {
                 showToast({
-                    title: '✦ Two focus nodes is plenty',
-                    subtitle: 'Unpin another breakthrough before pinning a third — calm focus beats clutter.',
+                    title: '✦ Max 2 pinned',
+                    subtitle: '',
                     icon: '✦',
                     tier: 'silver',
-                    duration: 2800
+                    duration: 2200
                 });
             }
             return;
@@ -1439,21 +1476,21 @@ async function constellationRequestDeleteNode() {
         const descendants = constellationCollectDescendantIds(constellationState.nodes, node.id);
         const result = await _constellationConfirm({
             title: `Delete “${node.title}”?`,
-            body: `This breakthrough has <strong class="text-slate-200">${children.length}</strong> direct child branch${children.length === 1 ? '' : 'es'}. Choose how to protect the constellation:`,
+            body: `<strong class="text-slate-200">${children.length}</strong> child branch${children.length === 1 ? '' : 'es'} · ${descendants.length} total below`,
             options: [
                 {
                     value: 'reparent',
-                    label: 'Re-parent children (safe)',
-                    hint: `Attach them to ${node.parentId ? 'this node’s parent' : 'the root'} and delete only this node.`,
+                    label: 'Re-parent children',
+                    hint: `Attach to ${node.parentId ? 'parent' : 'root'}`,
                     tone: 'primary'
                 },
                 {
                     value: 'branch',
-                    label: 'Delete entire sub-branch',
-                    hint: `Also delete ${descendants.length} descendant${descendants.length === 1 ? '' : 's'} in the same batch.`,
+                    label: 'Delete sub-branch',
+                    hint: `Remove ${descendants.length} descendant${descendants.length === 1 ? '' : 's'}`,
                     tone: 'danger'
                 },
-                { value: null, label: 'Cancel', hint: 'Keep everything as it is.', tone: 'ghost' }
+                { value: null, label: 'Cancel', tone: 'ghost' }
             ]
         });
         if (!result) return;
@@ -1461,10 +1498,10 @@ async function constellationRequestDeleteNode() {
     } else {
         const result = await _constellationConfirm({
             title: `Delete “${node.title}”?`,
-            body: 'This Spark has no child branches, so only this breakthrough will be removed.',
+            body: 'Only this breakthrough is removed.',
             options: [
-                { value: 'reparent', label: 'Delete breakthrough', hint: 'This cannot be undone.', tone: 'danger' },
-                { value: null, label: 'Cancel', hint: 'Keep this breakthrough.', tone: 'ghost' }
+                { value: 'reparent', label: 'Delete', hint: 'Cannot be undone', tone: 'danger' },
+                { value: null, label: 'Cancel', tone: 'ghost' }
             ]
         });
         if (!result) return;
@@ -1478,6 +1515,7 @@ async function constellationRequestDeleteNode() {
         _constellationCancelSave(node.id);
         constellationState.selectedNodeId = null;
         constellationState.advancePromptOpen = false;
+        constellationState.editDraft = null;
         _constellationHideDrawer();
     }
     constellationState.nodes = constellationState.nodes.filter(item => !deleted.has(item.id));
@@ -1491,19 +1529,19 @@ async function constellationRequestDeleteNode() {
     if (typeof playTone === 'function') playTone('delete');
 
     if (typeof showToast === 'function') {
-        const parentTitle = plan.reparentTo ? (_constellationFindNode(plan.reparentTo)?.title || 'the root') : 'the root';
+        const parentTitle = plan.reparentTo ? (_constellationFindNode(plan.reparentTo)?.title || 'root') : 'root';
         const subtitle = plan.mode === 'branch'
-            ? `${plan.deleteIds.length} node${plan.deleteIds.length === 1 ? '' : 's'} removed ${ok ? 'atomically from the cloud' : 'locally'}.`
+            ? `${plan.deleteIds.length} removed${ok ? '' : ' locally'}`
             : plan.updateIds.length
-                ? `${plan.updateIds.length} child branch${plan.updateIds.length === 1 ? '' : 'es'} re-attached to “${escapeHtml(parentTitle)}”.`
-                : 'Breakthrough removed cleanly.';
-        showToast({ title: '🗑 Breakthrough Deleted', subtitle, icon: '🗑', tier: 'bronze', duration: 2800 });
+                ? `${plan.updateIds.length} re-attached → ${parentTitle}`
+                : '';
+        showToast({ title: '🗑 Deleted', subtitle, icon: '🗑', tier: 'bronze', duration: 2400 });
     }
 }
 
 
 // ----------------------------------------------------------------------------
-// VIEW RENDERING — header, domains, filters, auto-tiered canvas
+// VIEW RENDERING — full-viewport canvas, floating HUD, radial orbits
 // ----------------------------------------------------------------------------
 
 const CONSTELLATION_ACCENT_COLORS = Object.freeze({
@@ -1528,6 +1566,13 @@ function _constellationNextFrame(callback) {
     else setTimeout(callback, 16);
 }
 
+/** Leaves the full-bleed canvas without losing unsaved edits. */
+function constellationExit() {
+    if (constellationState.saveTimers.size) _constellationFlushSaves();
+    closeConstellationDrawer();
+    if (typeof switchTab === 'function') switchTab('chronicles');
+}
+
 /**
  * Offset of a rendered card inside the transformed stage. Walks the
  * offsetParent chain so nested wrappers can never skew the connector maths,
@@ -1550,9 +1595,9 @@ function _constellationOffsetInside(el, root) {
 
 /**
  * Rebuilds every parent → child connector from the *real* rendered card boxes.
- * The SVG layer and the cards share `.constellation-stage`, so the coordinates
- * are local to the same transformed container and stay pixel-perfect at 60%,
- * 100% and 140% zoom while panning.
+ * Lines start and end at the exact centre of both cards and live behind the
+ * cards (z-index 1 vs 2), so they exit every 360° angle cleanly, stay locked
+ * dead-centre at 50%–150% zoom, and never drift while panning.
  */
 function redrawConstellationEdges() {
     if (typeof document === 'undefined') return;
@@ -1589,25 +1634,22 @@ function redrawConstellationEdges() {
 
         const parentBox = _constellationOffsetInside(parentEl, stageEl);
         const childBox = _constellationOffsetInside(cardEl, stageEl);
-        const startX = parentBox.x + parentEl.offsetWidth / 2;
-        const startY = parentBox.y + parentEl.offsetHeight;
-        const endX = childBox.x + cardEl.offsetWidth / 2;
-        const endY = childBox.y;
-
-        const path = ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'path');
-        path.setAttribute('class', constellationNormalizeStage(parentNode.stage) >= 4
+        const line = ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('class', constellationNormalizeStage(parentNode.stage) >= 4
             ? 'constellation-edge is-keystone'
             : 'constellation-edge');
-        path.setAttribute('d', _constellationConnectorPath(startX, startY, endX, endY));
-        fragment.appendChild(path);
+        line.setAttribute('x1', String(_constellationRound(parentBox.x + parentEl.offsetWidth / 2)));
+        line.setAttribute('y1', String(_constellationRound(parentBox.y + parentEl.offsetHeight / 2)));
+        line.setAttribute('x2', String(_constellationRound(childBox.x + cardEl.offsetWidth / 2)));
+        line.setAttribute('y2', String(_constellationRound(childBox.y + cardEl.offsetHeight / 2)));
+        fragment.appendChild(line);
     });
     svg.appendChild(fragment);
 }
 
 /**
- * Watches the stage box *and* every rendered card, so multi-line titles, long
- * Core Rules or late-loading webfonts can never shift a card out from under
- * its connector.
+ * Watches the stage box *and* every rendered card, so multi-line titles or
+ * late-loading webfonts can never shift a card out from under its connector.
  */
 function _constellationSyncEdgeObserver() {
     if (typeof ResizeObserver !== 'function') return;
@@ -1643,11 +1685,10 @@ function renderConstellationView(options = {}) {
     if (!constellationIsEnabled()) return;
     _constellationEnsureActiveDomain();
     _constellationRenderDomainBar();
-    _constellationRenderProgress();
     _constellationRenderFilters();
     _constellationRenderCanvas();
 
-    const readOnly = constellationState.readOnly || !_constellationIsSelf();
+    const readOnly = _constellationReadOnly();
     ['constellation-create-root-btn', 'constellation-add-domain-btn'].forEach(id => {
         const el = $(id);
         if (el) el.classList.toggle('hidden', readOnly);
@@ -1656,54 +1697,25 @@ function renderConstellationView(options = {}) {
 }
 
 function _constellationRenderDomainBar() {
-    const bar = $('constellation-domain-pills');
+    const bar = (typeof $ === 'function') ? $('constellation-domain-pills') : null;
     if (!bar) return;
     const activeId = constellationState.activeDomainId;
-    const readOnly = constellationState.readOnly || !_constellationIsSelf();
-    if (!constellationState.domains.length) {
-        bar.innerHTML = '<span class="text-[11px] text-slate-500 italic">No domains yet — name your first one.</span>';
-        return;
-    }
+    const readOnly = _constellationReadOnly();
     bar.innerHTML = constellationState.domains.map(domain => {
         const isActive = domain.id === activeId;
         const accent = _constellationAccentColor(domain.accentColor);
         return `<div class="constellation-domain-chip ${isActive ? 'is-active' : ''}" data-accent="${escapeHtml(domain.accentColor)}" style="--constellation-accent:${accent}">
             <button type="button" class="constellation-domain-pill" onclick="constellationSelectDomain(${_constellationJsArg(domain.id)}, event)" aria-pressed="${isActive}">
                 <span class="constellation-domain-dot" aria-hidden="true"></span>
-                <span class="truncate">${escapeHtml(domain.name)}</span>
+                <span class="constellation-domain-name">${escapeHtml(domain.name)}</span>
             </button>
-            ${isActive && !readOnly ? `<button type="button" class="constellation-domain-menu-btn" onclick="constellationToggleDomainMenu(event)" aria-label="Domain options" title="Rename or delete domain">⋯</button>` : ''}
+            ${isActive && !readOnly ? `<button type="button" class="constellation-domain-menu-btn" onclick="constellationToggleDomainMenu(event)" aria-label="Domain options">⋯</button>` : ''}
         </div>`;
     }).join('');
 }
 
-function _constellationRenderProgress() {
-    const progressEl = $('constellation-progress-text');
-    const quickEl = $('constellation-quick-jumps');
-    const domain = _constellationActiveDomain();
-    const stats = constellationComputeStats(constellationState.nodes, constellationState.activeDomainId);
-    if (progressEl) {
-        if (!domain) {
-            progressEl.innerHTML = '<span class="text-slate-500">Every Keystone starts as a single Spark.</span>';
-        } else {
-            progressEl.innerHTML = `<span><strong class="text-slate-100">${stats.breakthroughs}</strong> Breakthrough${stats.breakthroughs === 1 ? '' : 's'}</span>
-                <span class="constellation-progress-dot" aria-hidden="true">•</span>
-                <span><strong class="text-amber-300">${stats.keystones}</strong> Keystone${stats.keystones === 1 ? '' : 's'} Forged</span>`;
-        }
-    }
-    if (quickEl) {
-        const pinnedDrilling = domain
-            ? _constellationNodesForDomain().filter(node => node.pinned && constellationNormalizeStage(node.stage) === 2).slice(0, CONSTELLATION_MAX_PINNED)
-            : [];
-        quickEl.classList.toggle('hidden', pinnedDrilling.length === 0);
-        quickEl.innerHTML = pinnedDrilling.map(node => `<button type="button" class="constellation-quick-jump" onclick="constellationJumpToNode(${_constellationJsArg(node.id)}, true)">
-            <span aria-hidden="true">✦</span> <span class="truncate">${escapeHtml(node.title)}</span>
-        </button>`).join('');
-    }
-}
-
 function _constellationRenderFilters() {
-    const search = $('constellation-search');
+    const search = (typeof $ === 'function') ? $('constellation-search') : null;
     if (search && document.activeElement !== search) search.value = constellationState.search;
     document.querySelectorAll('#constellation-stage-filters [data-stage]').forEach(button => {
         const isActive = button.dataset.stage === constellationState.stageFilter;
@@ -1724,18 +1736,25 @@ function constellationSetStageFilter(filter) {
 }
 
 
-function _constellationRenderEmptyState(domain) {
-    const title = $('constellation-empty-title');
-    const copy = $('constellation-empty-copy');
-    const button = $('constellation-empty-btn');
-    const readOnly = constellationState.readOnly || !_constellationIsSelf();
-    if (title) title.innerText = 'Every Keystone starts as a single Spark.';
-    if (copy) {
-        copy.innerText = domain
-            ? `“${domain.name}” is ready. Capture your first breakthrough.`
-            : 'Name your first domain, then capture the breakthrough that started it all.';
-    }
-    if (button) button.classList.toggle('hidden', readOnly);
+/** Faint, ultra-thin concentric orbit rings that anchor the circular geometry. */
+function _constellationRenderOrbits(layout) {
+    const svg = (typeof $ === 'function') ? $('constellation-orbits') : null;
+    if (!svg) return;
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    if (!layout || !layout.rings || !layout.rings.length) return;
+    const ownerDocument = svg.ownerDocument || document;
+    const cx = _constellationRound(CONSTELLATION_PADDING + layout.center.x);
+    const cy = _constellationRound(CONSTELLATION_PADDING + layout.center.y);
+    const fragment = ownerDocument.createDocumentFragment();
+    layout.rings.forEach(radius => {
+        const circle = ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        circle.setAttribute('class', 'constellation-orbit-ring');
+        circle.setAttribute('cx', String(cx));
+        circle.setAttribute('cy', String(cy));
+        circle.setAttribute('r', String(_constellationRound(radius)));
+        fragment.appendChild(circle);
+    });
+    svg.appendChild(fragment);
 }
 
 function _constellationRenderCanvas() {
@@ -1743,15 +1762,15 @@ function _constellationRenderCanvas() {
     const nodesEl = $('constellation-nodes');
     const svg = $('constellation-edges');
     const empty = $('constellation-empty');
-    const hud = $('constellation-hud');
     if (!stageEl || !nodesEl || !svg) return;
 
+    const readOnly = _constellationReadOnly();
     const domain = _constellationActiveDomain();
     const nodes = _constellationNodesForDomain();
     const hasContent = Boolean(domain && nodes.length);
     if (empty) empty.classList.toggle('hidden', hasContent);
-    if (hud) hud.classList.toggle('hidden', !hasContent);
-    if (empty) _constellationRenderEmptyState(domain);
+    const emptyBtn = $('constellation-empty-btn');
+    if (emptyBtn) emptyBtn.classList.toggle('hidden', readOnly);
 
     if (!hasContent) {
         constellationState.layout = null;
@@ -1762,6 +1781,7 @@ function _constellationRenderCanvas() {
         stageEl.style.transform = '';
         nodesEl.innerHTML = '';
         while (svg.firstChild) svg.removeChild(svg.firstChild);
+        _constellationRenderOrbits(null);
         // Release stale card references from the resize observer.
         _constellationSyncEdgeObserver();
         return;
@@ -1772,8 +1792,9 @@ function _constellationRenderCanvas() {
     const padding = CONSTELLATION_PADDING;
     const width = layout.width + padding * 2;
     const height = layout.height + padding * 2;
-    stageEl.style.width = `${width}px`;
-    stageEl.style.height = `${height}px`;
+    stageEl.style.width = `${Math.round(width)}px`;
+    stageEl.style.height = `${Math.round(height)}px`;
+    _constellationRenderOrbits(layout);
 
     const hasFilter = Boolean(constellationState.search.trim()) || constellationState.stageFilter !== 'all';
     nodesEl.innerHTML = nodes.map(node => {
@@ -1782,25 +1803,25 @@ function _constellationRenderCanvas() {
         const stage = constellationNormalizeStage(node.stage);
         const meta = constellationStageMeta(stage);
         const dimmed = hasFilter && !constellationNodeMatches(node, constellationState.search, constellationState.stageFilter);
-        const x = padding + pos.x;
-        const y = padding + pos.y;
-        return `<div class="constellation-node stage-${stage} ${node.pinned ? 'is-pinned' : ''} ${dimmed ? 'is-dimmed' : ''}" data-node-id="${escapeHtml(node.id)}" data-stage="${stage}" style="left:${_constellationRound(x)}px;top:${_constellationRound(y)}px;width:${layout.cardWidth}px">
+        const left = padding + pos.x - layout.cardWidth / 2;
+        const top = padding + pos.y - layout.cardHeight / 2;
+        return `<div class="constellation-node stage-${stage} ${node.pinned ? 'is-pinned' : ''} ${dimmed ? 'is-dimmed' : ''}" data-node-id="${escapeHtml(node.id)}" data-stage="${stage}" data-depth="${pos.depth}" style="left:${_constellationRound(left)}px;top:${_constellationRound(top)}px;width:${layout.cardWidth}px">
             <button type="button" class="constellation-node-hit" onclick="openConstellationNode(${_constellationJsArg(node.id)})" aria-label="Open ${escapeHtml(node.title)}">
                 <div class="constellation-node-top">
                     <span class="constellation-monogram" aria-hidden="true">${escapeHtml(constellationMonogram(node.title))}</span>
-                    <span class="constellation-stage-chip">${stage} · ${meta.name}</span>
-                    ${node.pinned ? '<span class="constellation-pin-dot" title="Pinned focus" aria-hidden="true">✦</span>' : ''}
+                    <span class="constellation-stage-chip">${meta.name}</span>
+                    ${node.pinned ? '<span class="constellation-pin-dot" title="Pinned" aria-hidden="true">✦</span>' : ''}
                 </div>
                 <div class="constellation-node-title">${escapeHtml(node.title)}</div>
-                <div class="constellation-node-rule">${escapeHtml(node.coreRule || 'Capture the rule that made this click.')}</div>
+                ${node.coreRule ? `<div class="constellation-node-rule">${escapeHtml(node.coreRule)}</div>` : ''}
             </button>
-            <button type="button" class="constellation-sprout" onclick="constellationSprout(event, ${_constellationJsArg(node.id)})" title="Sprout a child breakthrough" aria-label="Sprout a child breakthrough">+</button>
+            ${readOnly ? '' : `<button type="button" class="constellation-sprout" onclick="constellationSprout(event, ${_constellationJsArg(node.id)})" title="Sprout" aria-label="Sprout child">+</button>`}
         </div>`;
     }).join('');
 
     // Connectors are measured from the rendered cards themselves — never from
-    // the pre-layout positions — so the padding offset and any card that grows
-    // with a multi-line title / long Core Rule stays perfectly anchored.
+    // the layout positions — so any card that grows with a multi-line title or
+    // a long Core Rule stays perfectly anchored.
     redrawConstellationEdges();
     _constellationNextFrame(redrawConstellationEdges);
     _constellationSyncEdgeObserver();
@@ -1817,6 +1838,7 @@ function _constellationRenderCanvas() {
         _constellationApplyViewportTransform(false);
     }
 }
+
 
 
 // ----------------------------------------------------------------------------
@@ -1910,8 +1932,9 @@ function constellationCenterNode(nodeId, animate = true) {
     const h = viewport.clientHeight;
     if (w < 40 || h < 40) return;
     const scale = _constellationClamp(Math.max(constellationState.view.scale, 0.82), CONSTELLATION_ZOOM_MIN, CONSTELLATION_ZOOM_MAX);
-    const centerX = CONSTELLATION_PADDING + pos.x + layout.cardWidth / 2;
-    const centerY = CONSTELLATION_PADDING + pos.y + layout.cardHeight / 2;
+    // Layout positions are card centres, so the maths stays drift-free.
+    const centerX = CONSTELLATION_PADDING + pos.x;
+    const centerY = CONSTELLATION_PADDING + pos.y;
     constellationState.view = {
         scale,
         panX: w / 2 - centerX * scale,
@@ -1937,7 +1960,7 @@ function constellationJumpToNode(nodeId, openDrawer) {
 
 function _constellationOnPointerDown(event) {
     if (event.button !== undefined && event.button !== 0 && event.pointerType === 'mouse') return;
-    if (event.target && event.target.closest && event.target.closest('.constellation-hud, .constellation-node, .constellation-empty')) return;
+    if (event.target && event.target.closest && event.target.closest('.constellation-hud, .constellation-hud-cluster, .constellation-node, .constellation-empty')) return;
     const viewport = _constellationViewport();
     if (!viewport) return;
     constellationState.drag = {
@@ -2003,10 +2026,12 @@ function _constellationBindStatic() {
         viewport.addEventListener('wheel', _constellationOnWheel, { passive: false });
     }
 
-    const drawer = (typeof $ === 'function') ? $('constellation-drawer') : null;
-    if (drawer && drawer.addEventListener && drawer.dataset.constellationPasteBound !== 'true') {
-        drawer.dataset.constellationPasteBound = 'true';
-        drawer.addEventListener('paste', _constellationHandlePaste);
+    // Paste must work while merely *viewing* a node, so listen on the document
+    // and let the handler decide whether a Constellation node is open.
+    if (typeof document !== 'undefined' && document.addEventListener
+        && document.dataset.constellationPasteBound !== 'true') {
+        document.dataset.constellationPasteBound = 'true';
+        document.addEventListener('paste', _constellationHandlePaste);
     }
 
     // Edges must survive late webfont swaps and any stage box change.
@@ -2032,7 +2057,14 @@ function _constellationOnDocumentClick(event) {
 }
 
 function _constellationOnKeyDown(event) {
-    if (!event || event.key !== 'Escape') return;
+    if (!event) return;
+    // Ctrl/⌘ + Enter saves the open draft without leaving the modal.
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && constellationState.editDraft) {
+        event.preventDefault();
+        constellationSaveEdit();
+        return;
+    }
+    if (event.key !== 'Escape') return;
     const imageModal = (typeof $ === 'function') ? $('constellation-image-modal') : null;
     if (imageModal && !imageModal.classList.contains('hidden')) {
         closeConstellationImage();
@@ -2043,40 +2075,84 @@ function _constellationOnKeyDown(event) {
         constellationCancelPrompt();
         return;
     }
+    // Escape discards the draft first, then closes the guide.
+    if (constellationState.editDraft) {
+        constellationCancelEdit();
+        return;
+    }
     if (constellationState.selectedNodeId) closeConstellationDrawer();
 }
 
 
 // ----------------------------------------------------------------------------
-// FIELD NOTE DRAWER — 4 sections, lineage traversal, optimistic edits
+// FIELD GUIDE MODAL — read-first editorial view + dedicated edit mode
 // ----------------------------------------------------------------------------
+// Read Mode is strictly display: no inputs, no textareas, no placeholder copy.
+// Edit Mode is explicit (the `Edit` button), drafts every field locally, and
+// only writes to Firestore/local storage when `Save` (or Ctrl+Enter) is pressed.
+
+const CONSTELLATION_EDIT_LIMITS = Object.freeze({
+    title: 90,
+    coreRule: 280,
+    mechanics: 4000,
+    trapsAndFixes: 4000
+});
 
 function _constellationSelectedNode() {
     return _constellationFindNode(constellationState.selectedNodeId);
 }
 
-function openConstellationNode(nodeId) {
+/** Local, discardable copy of every editable field. */
+function _constellationStartDraft(node) {
+    return {
+        title: node.title,
+        coreRule: node.coreRule || '',
+        mechanics: node.mechanics || '',
+        trapsAndFixes: node.trapsAndFixes || '',
+        checklist: (node.checklist || []).map(item => ({
+            id: item.id,
+            text: item.text,
+            done: Boolean(item.done)
+        }))
+    };
+}
+
+function openConstellationNode(nodeId, options = {}) {
     const node = _constellationFindNode(nodeId);
     if (!node) return;
+    const wantsEdit = Boolean(options && options.edit) && _constellationCanEdit(false);
     if (node.domainId && node.domainId !== constellationState.activeDomainId) {
         constellationState.activeDomainId = node.domainId;
         constellationState.renderedDomainId = null;
         constellationState.needsFit = true;
         _constellationRememberActiveDomain();
-        renderConstellationView();
+        renderConstellationView({ skipDrawer: true });
     }
     constellationState.selectedNodeId = node.id;
     constellationState.advancePromptOpen = false;
-    constellationState.editSection = null;
+    constellationState.editDraft = wantsEdit ? _constellationStartDraft(node) : null;
     _constellationRenderDrawer();
-    const drawer = $('constellation-drawer');
-    const backdrop = $('constellation-drawer-backdrop');
+    const drawer = (typeof $ === 'function') ? $('constellation-drawer') : null;
+    const backdrop = (typeof $ === 'function') ? $('constellation-drawer-backdrop') : null;
     if (drawer) {
         drawer.classList.add('is-open');
         drawer.setAttribute('aria-hidden', 'false');
     }
     if (backdrop) backdrop.classList.add('is-open');
+    if (!wantsEdit && drawer) {
+        // Focus the guide itself (not a form box) so keyboard + Ctrl+V work.
+        _constellationNextFrame(() => {
+            try { drawer.focus({ preventScroll: true }); } catch (e) {}
+        });
+    }
     _constellationNextFrame(() => constellationCenterNode(node.id, true));
+    if (wantsEdit) {
+        _constellationNextFrame(() => {
+            const input = document.querySelector('.constellation-drawer-body .constellation-input.is-title');
+            if (!input) return;
+            try { input.focus(); input.select(); } catch (e) {}
+        });
+    }
 }
 
 function _constellationHideDrawer() {
@@ -2094,73 +2170,95 @@ function closeConstellationDrawer(event) {
     _constellationFlushSaves();
     constellationState.selectedNodeId = null;
     constellationState.advancePromptOpen = false;
-    constellationState.editSection = null;
+    constellationState.editDraft = null;
     _constellationHideDrawer();
 }
 
-function _constellationDrawerChip(nodeId, label) {
-    const node = _constellationFindNode(nodeId);
-    if (!node) return '';
-    return `<button type="button" class="constellation-lineage-chip" onclick="constellationJumpToNode(${_constellationJsArg(nodeId)}, true)" title="${escapeHtml(node.title)}">
-        <span class="truncate">${escapeHtml(label)}</span>
-    </button>`;
+// --- Edit mode -------------------------------------------------------------
+
+function constellationBeginEdit() {
+    if (!_constellationCanEdit()) return;
+    const node = _constellationSelectedNode();
+    if (!node) return;
+    constellationState.editDraft = _constellationStartDraft(node);
+    constellationState.advancePromptOpen = false;
+    _constellationRenderDrawer();
+    _constellationNextFrame(() => {
+        const input = document.querySelector('.constellation-drawer-body .constellation-input.is-title');
+        if (!input) return;
+        try { input.focus(); input.select(); } catch (e) {}
+    });
 }
 
-
-function _constellationDrawerHeader(node, domain) {
-    const stage = constellationNormalizeStage(node.stage);
-    const meta = constellationStageMeta(stage);
-    const nextMeta = stage < 4 ? constellationStageMeta(stage + 1) : null;
-    const readOnly = constellationState.readOnly || !_constellationIsSelf();
-    const parent = node.parentId ? _constellationFindNode(node.parentId) : null;
-    const children = constellationState.nodes.filter(item => item.parentId === node.id);
-    const stepOptions = [];
-    for (let step = 1; step < stage; step += 1) {
-        stepOptions.push(`<option value="${step}">Stage ${step} · ${constellationStageMeta(step).name}</option>`);
-    }
-    return `<div class="constellation-drawer-header">
-        <div class="flex items-center justify-between gap-2">
-            <span class="text-[10px] font-black uppercase tracking-widest text-amber-300 min-w-0 truncate">✦ ${escapeHtml(domain ? domain.name : 'Breakthrough')}</span>
-            <button type="button" onclick="closeConstellationDrawer()" class="text-slate-400 hover:text-white text-sm font-black px-2 py-1 rounded-lg bg-slate-800/80 border border-slate-700 shrink-0" aria-label="Close field notes">✕</button>
-        </div>
-        ${readOnly ? `<p class="text-[10px] font-semibold text-amber-300/80">Read-only — viewing ${escapeHtml((typeof getUserDisplayName === 'function') ? getUserDisplayName(_constellationUser()) : _constellationUser())}'s map.</p>` : ''}
-        <input id="constellation-node-title" type="text" maxlength="90" value="${escapeHtml(node.title)}" class="constellation-title-input" aria-label="Breakthrough title" ${readOnly ? 'disabled' : ''} oninput="constellationEditTitle(this.value)">
-        <div class="flex flex-wrap items-center gap-2">
-            <span class="constellation-stage-pill stage-${stage}">Stage ${stage} · ${meta.name}</span>
-            <span class="text-[10px] font-semibold text-slate-500">${meta.tagline}</span>
-            ${!readOnly ? `<button type="button" onclick="constellationTogglePin()" class="constellation-pin-btn ${node.pinned ? 'is-pinned' : ''}">${node.pinned ? '✦ Pinned focus' : '☆ Pin focus'}</button>` : ''}
-        </div>
-        <div class="constellation-lineage">
-            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span class="constellation-lineage-label">← Built On:</span>
-                ${parent ? _constellationDrawerChip(parent.id, parent.title) : '<span class="constellation-lineage-muted">Root of this branch</span>'}
-            </div>
-            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span class="constellation-lineage-label">Led To:</span>
-                ${children.length
-                    ? children.map(child => _constellationDrawerChip(child.id, `${child.title} →`)).join('')
-                    : '<span class="constellation-lineage-muted">No branches yet — sprout one from the canvas.</span>'}
-            </div>
-        </div>
-        ${!readOnly && stage < 4 ? `<div class="flex flex-wrap items-center gap-2">
-            <button type="button" onclick="constellationBeginAdvance()" class="constellation-advance-btn">Advance Stage →</button>
-            <span class="text-[10px] font-mono text-slate-500">Next: ${nextMeta.name}</span>
-            ${stage > 1 ? `<select class="constellation-stepback-select" onchange="constellationStepBackStage(this.value)" aria-label="Step back a stage"><option value="">Step back…</option>${stepOptions.join('')}</select>` : ''}
-        </div>` : ''}
-        ${!readOnly && stage >= 4 && stage > 1 ? `<div class="flex flex-wrap items-center gap-2">
-            <select class="constellation-stepback-select" onchange="constellationStepBackStage(this.value)" aria-label="Step back a stage"><option value="">Step back…</option>${stepOptions.join('')}</select>
-        </div>` : ''}
-        ${constellationState.advancePromptOpen && !readOnly && stage < 4 ? `<div class="constellation-advance-prompt">
-            <label for="constellation-advance-note" class="constellation-advance-label">What clicked to earn ${nextMeta.name}?</label>
-            <textarea id="constellation-advance-note" rows="2" class="constellation-textarea" placeholder="The rep, cue, or insight that made it click…"></textarea>
-            <div class="flex flex-wrap items-center justify-end gap-2">
-                <button type="button" onclick="constellationCancelAdvance()" class="constellation-ghost-btn px-3 py-1.5 rounded-lg text-[11px]">Cancel</button>
-                <button type="button" onclick="constellationAdvanceStage()" class="theme-accent-btn px-3.5 py-1.5 rounded-lg text-[11px] font-black">Forge ${nextMeta.name} →</button>
-            </div>
-        </div>` : ''}
-    </div>`;
+function constellationCancelEdit() {
+    constellationState.editDraft = null;
+    _constellationRenderDrawer();
 }
 
+async function constellationSaveEdit(event) {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    if (!_constellationCanEdit()) return;
+    const node = _constellationSelectedNode();
+    const draft = constellationState.editDraft;
+    if (!node || !draft) return;
+    node.title = String(draft.title || '').replace(/\s+/g, ' ').trim().slice(0, CONSTELLATION_EDIT_LIMITS.title) || 'Untitled Breakthrough';
+    node.coreRule = String(draft.coreRule || '').trim().slice(0, CONSTELLATION_EDIT_LIMITS.coreRule);
+    node.mechanics = String(draft.mechanics || '').slice(0, CONSTELLATION_EDIT_LIMITS.mechanics);
+    node.trapsAndFixes = String(draft.trapsAndFixes || '').slice(0, CONSTELLATION_EDIT_LIMITS.trapsAndFixes);
+    node.checklist = (draft.checklist || [])
+        .map(item => ({ id: item.id, text: String(item.text || '').trim().slice(0, 240), done: Boolean(item.done) }))
+        .filter(item => item.text.length > 0);
+    node.updatedAt = new Date().toISOString();
+    constellationState.editDraft = null;
+    constellationState.advancePromptOpen = false;
+    _constellationPersistLocalCache();
+    _constellationRenderCanvas();
+    _constellationRenderDrawer();
+    if (typeof playTone === 'function') playTone('save');
+    await _constellationPersistNode(node, { immediate: true });
+}
+
+function constellationDraftField(field, value) {
+    const draft = constellationState.editDraft;
+    if (!draft || !Object.prototype.hasOwnProperty.call(CONSTELLATION_EDIT_LIMITS, field)) return;
+    draft[field] = String(value == null ? '' : value).slice(0, CONSTELLATION_EDIT_LIMITS[field]);
+}
+
+function constellationDraftChecklist(itemId, done) {
+    const draft = constellationState.editDraft;
+    if (!draft) return;
+    const item = (draft.checklist || []).find(entry => entry.id === itemId);
+    if (item) item.done = Boolean(done);
+}
+
+function constellationDraftChecklistText(itemId, text) {
+    const draft = constellationState.editDraft;
+    if (!draft) return;
+    const item = (draft.checklist || []).find(entry => entry.id === itemId);
+    if (item) item.text = String(text || '').slice(0, 240);
+}
+
+function constellationDraftAddChecklist() {
+    const draft = constellationState.editDraft;
+    const input = (typeof $ === 'function') ? $('constellation-checklist-input') : null;
+    if (!draft || !input) return;
+    const text = String(input.value || '').trim();
+    if (!text) return;
+    draft.checklist = draft.checklist || [];
+    draft.checklist.push({ id: _constellationGenerateId('chk'), text: text.slice(0, 240), done: false });
+    _constellationRenderDrawer();
+    setTimeout(() => {
+        const next = $('constellation-checklist-input');
+        if (next) next.focus();
+    }, 30);
+}
+
+function constellationDraftRemoveChecklist(itemId) {
+    const draft = constellationState.editDraft;
+    if (!draft) return;
+    draft.checklist = (draft.checklist || []).filter(item => item.id !== itemId);
+    _constellationRenderDrawer();
+}
 
 function _constellationTime(value) {
     const iso = _constellationToIso(value);
@@ -2168,158 +2266,208 @@ function _constellationTime(value) {
     return Number.isFinite(time) ? time : 0;
 }
 
-/** Borderless, auto-grown editor shared by every prose section. */
-function _constellationNoteEditor(field, value, maxLength, options = {}) {
-    const isCore = options.variant === 'core';
-    // Newlines in a placeholder must be encoded or browsers flatten them.
-    const placeholder = escapeHtml(String(options.placeholder || '')).replace(/\n/g, '&#10;');
-    return `<div class="constellation-edit-shell">
-        <textarea id="constellation-edit-${field}" data-constellation-edit-field="${field}" rows="2" maxlength="${maxLength}" class="constellation-note-input${isCore ? ' is-core' : ''}" placeholder="${placeholder}" oninput="constellationHandleSectionInput('${field}', this)" onblur="constellationEndSectionEdit('${field}')" onkeydown="constellationHandleSectionKeydown(event, '${field}')">${escapeHtml(value)}</textarea>
-        <div class="constellation-edit-actions">
-            <span class="constellation-edit-hint">Auto-saves · ⌘/Ctrl + Enter to finish</span>
-            <button type="button" class="constellation-done-btn" onclick="constellationEndSectionEdit('${field}')">Done</button>
+function _constellationSortedMilestones(node) {
+    return [...(node.milestones || [])].sort((a, b) => _constellationTime(b.date) - _constellationTime(a.date));
+}
+
+
+// --- Header ---------------------------------------------------------------
+
+function _constellationLineageChip(nodeId, label, arrow) {
+    const node = _constellationFindNode(nodeId);
+    if (!node) return '';
+    return `<button type="button" class="constellation-lineage-chip" onclick="constellationJumpToNode(${_constellationJsArg(nodeId)}, true)" title="${escapeHtml(node.title)}">${arrow === 'left' ? '← ' : ''}${escapeHtml(label)}${arrow === 'right' ? ' →' : ''}</button>`;
+}
+
+function _constellationModalHeader(node) {
+    const stage = constellationNormalizeStage(node.stage);
+    const meta = constellationStageMeta(stage);
+    const readOnly = _constellationReadOnly();
+    const editing = Boolean(constellationState.editDraft);
+    const parent = node.parentId ? _constellationFindNode(node.parentId) : null;
+    const children = constellationState.nodes.filter(item => item.parentId === node.id);
+
+    const lineage = [
+        parent ? _constellationLineageChip(parent.id, parent.title, 'left') : '',
+        ...children.slice(0, 2).map(child => _constellationLineageChip(child.id, child.title, 'right')),
+        children.length > 2 ? `<span class="constellation-lineage-more">+${children.length - 2}</span>` : ''
+    ].filter(Boolean).join('');
+
+    const actions = editing
+        ? `<button type="button" class="constellation-ghost-btn" onclick="constellationCancelEdit()">Cancel</button>
+           <button type="button" class="constellation-save-btn" onclick="constellationSaveEdit()">Save</button>`
+        : `${readOnly ? '' : `<button type="button" class="constellation-icon-btn ${node.pinned ? 'is-pinned' : ''}" onclick="constellationTogglePin()" aria-pressed="${node.pinned}" title="Pin" aria-label="Pin">${node.pinned ? '✦' : '☆'}</button>`}
+           ${readOnly || stage >= 4 ? '' : '<button type="button" class="constellation-advance-btn" onclick="constellationBeginAdvance()">Advance</button>'}
+           ${readOnly ? '' : '<button type="button" class="constellation-edit-btn" onclick="constellationBeginEdit()">Edit</button>'}`;
+
+    return `<div class="constellation-modal-head">
+        <div class="constellation-modal-meta">
+            <span class="constellation-stage-pill stage-${stage}">${meta.name}</span>
+            ${lineage}
+        </div>
+        <div class="constellation-modal-actions">
+            ${actions}
+            <button type="button" class="constellation-icon-btn" onclick="closeConstellationDrawer()" aria-label="Close">✕</button>
         </div>
     </div>`;
 }
 
-/** Calm, borderless read typography — clicking it morphs into the editor. */
-function _constellationReadBlock(field, value, options = {}) {
-    const readOnly = Boolean(options.readOnly);
-    const isCore = options.variant === 'core';
-    const text = String(value || '').trim();
-    const body = text
-        ? `<p class="${isCore ? 'constellation-core-rule' : 'constellation-note-prose'}">${escapeHtml(text)}</p>`
-        : `<p class="constellation-note-empty">${escapeHtml(String(options.placeholder || ''))}</p>`;
-    const classes = isCore ? 'constellation-core-callout' : 'constellation-section-read';
-    if (readOnly) return `<div class="${classes} is-readonly">${body}</div>`;
-    const label = options.label ? ` aria-label="Edit ${escapeHtml(options.label)}"` : '';
-    return `<div class="${classes}" role="button" tabindex="0"${label} onclick="constellationStartSectionEdit('${field}')" onkeydown="constellationSectionReadKeydown(event, '${field}')">${body}</div>`;
+
+// --- Read Mode body (display only) ---------------------------------------
+
+function _constellationMilestoneProof(node, milestone) {
+    if (!milestone.imageDataUrl) return '';
+    return `<button type="button" class="constellation-proof" onclick="openConstellationImage(${_constellationJsArg(node.id)}, ${_constellationJsArg(milestone.id)})" title="Preview">
+        <img src="${milestone.imageDataUrl}" alt="${escapeHtml(milestone.note || 'Milestone proof')}" loading="lazy">
+    </button>`;
 }
 
-/** Shared read-mode copy so a section can re-render itself in place. */
-const CONSTELLATION_SECTION_READ = Object.freeze({
-    coreRule: Object.freeze({
-        variant: 'core',
-        label: 'core rule',
-        placeholder: '+ Add the golden rule that made this click…'
-    }),
-    mechanics: Object.freeze({
-        label: 'mechanics',
-        placeholder: '+ Add mechanics or steps…'
-    }),
-    trapsAndFixes: Object.freeze({
-        label: 'traps and fixes',
-        placeholder: '+ Add a trap and the fix that neutralises it…'
-    })
-});
-
-function _constellationDrawerSections(node) {
-    const readOnly = constellationState.readOnly || !_constellationIsSelf();
+function _constellationReadBody(node) {
+    const readOnly = _constellationReadOnly();
+    const coreRule = String(node.coreRule || '').trim();
+    const mechanics = String(node.mechanics || '').trim();
+    const traps = String(node.trapsAndFixes || '').trim();
     const checklist = node.checklist || [];
-    const milestones = [...(node.milestones || [])].sort((a, b) => _constellationTime(b.date) - _constellationTime(a.date));
-    const checklistHtml = checklist.length
-        ? checklist.map(item => `<div class="constellation-check ${item.done ? 'is-done' : ''}">
-            <label class="constellation-check-label">
-                <input type="checkbox" ${item.done ? 'checked' : ''} ${readOnly ? 'disabled' : ''} onchange="constellationToggleChecklist(${_constellationJsArg(item.id)}, this.checked)">
-                <span class="constellation-check-text">${escapeHtml(item.text)}</span>
-            </label>
-            ${!readOnly ? `<button type="button" class="constellation-check-remove" onclick="constellationRemoveChecklist(${_constellationJsArg(item.id)}, event)" aria-label="Remove criterion">×</button>` : ''}
-        </div>`).join('')
-        : '<p class="constellation-note-empty is-small">No criteria yet — add the first visible proof of mastery.</p>';
+    const milestones = _constellationSortedMilestones(node);
 
-    const milestoneHtml = milestones.length
-        ? milestones.map(milestone => {
-            const stage = constellationNormalizeStage(milestone.stageReached);
-            const meta = constellationStageMeta(stage);
-            return `<div class="constellation-milestone">
-                <div class="flex items-center justify-between gap-2">
+    const checklistSection = checklist.length
+        ? `<section class="constellation-section">
+            <h3 class="constellation-section-title">Mastery</h3>
+            <div class="constellation-checklist">${checklist.map(item => `<div class="constellation-check ${item.done ? 'is-done' : ''}">
+                <label class="constellation-check-label">
+                    <input type="checkbox" ${item.done ? 'checked' : ''} ${readOnly ? 'disabled' : ''} onchange="constellationToggleChecklist(${_constellationJsArg(item.id)}, this.checked)">
+                    <span class="constellation-check-text">${escapeHtml(item.text)}</span>
+                </label>
+            </div>`).join('')}</div>
+        </section>`
+        : '';
+
+    const milestoneSection = milestones.length
+        ? `<section class="constellation-section">
+            <h3 class="constellation-section-title">Milestones</h3>
+            <div class="constellation-milestones">${milestones.map(milestone => `<div class="constellation-milestone">
+                <div class="constellation-milestone-head">
                     <span class="constellation-milestone-date">${escapeHtml(constellationFormatDate(milestone.date))}</span>
-                    <span class="constellation-milestone-stage">Stage ${stage} · ${meta.name}</span>
-                    ${!readOnly ? `<button type="button" class="constellation-milestone-remove" onclick="constellationRemoveMilestone(${_constellationJsArg(milestone.id)}, event)" aria-label="Remove milestone">×</button>` : ''}
+                    <span class="constellation-milestone-stage">${constellationStageMeta(milestone.stageReached).name}</span>
                 </div>
-                <p class="constellation-milestone-note">${escapeHtml(milestone.note) || 'Milestone captured.'}</p>
-                ${milestone.imageDataUrl ? `<button type="button" class="constellation-proof" onclick="openConstellationImage(${_constellationJsArg(node.id)}, ${_constellationJsArg(milestone.id)})" title="Click to preview full size">
-                    <img src="${milestone.imageDataUrl}" alt="Milestone proof screenshot" loading="lazy">
-                </button>` : ''}
-            </div>`;
-        }).join('')
-        : '<p class="constellation-note-empty is-small">No milestones yet. Log the moment it first clicked.</p>';
+                ${milestone.note ? `<p class="constellation-milestone-note">${escapeHtml(milestone.note)}</p>` : ''}
+                ${_constellationMilestoneProof(node, milestone)}
+            </div>`).join('')}</div>
+        </section>`
+        : '';
 
-    const coreEditing = !readOnly && constellationState.editSection === 'coreRule';
-    const mechanicsEditing = !readOnly && constellationState.editSection === 'mechanics';
-    const trapsEditing = !readOnly && constellationState.editSection === 'trapsAndFixes';
-
-    const coreBody = coreEditing
-        ? _constellationNoteEditor('coreRule', node.coreRule, 280, { variant: 'core', placeholder: 'e.g. Values first, details second.' })
-        : _constellationReadBlock('coreRule', node.coreRule, { ...CONSTELLATION_SECTION_READ.coreRule, readOnly });
-
-    const mechanicsBody = mechanicsEditing
-        ? _constellationNoteEditor('mechanics', node.mechanics, 4000, { placeholder: 'How the skill actually works, step by step…' })
-        : _constellationReadBlock('mechanics', node.mechanics, { ...CONSTELLATION_SECTION_READ.mechanics, readOnly });
-
-    const trapsBody = trapsEditing
-        ? _constellationNoteEditor('trapsAndFixes', node.trapsAndFixes, 4000, { placeholder: 'Mistake → Fix\ne.g. Rushing values → Block 90 seconds before rendering.' })
-        : _constellationReadBlock('trapsAndFixes', node.trapsAndFixes, { ...CONSTELLATION_SECTION_READ.trapsAndFixes, readOnly });
-
-    const editButton = (field, label) => (readOnly || constellationState.editSection === field)
-        ? ''
-        : `<button type="button" class="constellation-edit-btn" onclick="constellationStartSectionEdit('${field}', event)" aria-label="Edit ${label}">Edit</button>`;
-
-    return `<div class="constellation-drawer-sections">
-        <section class="constellation-drawer-section">
-            <div class="constellation-section-head">
-                <span class="constellation-section-index">1</span>
-                <div class="constellation-section-heading"><h3>Core Rule</h3><p>The 1–2 sentences shown on the canvas.</p></div>
-                ${editButton('coreRule', 'core rule')}
+    const stage = constellationNormalizeStage(node.stage);
+    const nextMeta = stage < 4 ? constellationStageMeta(stage + 1) : null;
+    const advancePrompt = constellationState.advancePromptOpen && !readOnly && nextMeta
+        ? `<div class="constellation-advance-prompt">
+            <label for="constellation-advance-note" class="constellation-advance-label">→ ${nextMeta.name}</label>
+            <textarea id="constellation-advance-note" rows="2" class="constellation-textarea" placeholder="Proof"></textarea>
+            <div class="constellation-modal-footer">
+                <button type="button" class="constellation-ghost-btn" onclick="constellationCancelAdvance()">Cancel</button>
+                <button type="button" class="constellation-save-btn" onclick="constellationAdvanceStage()">Advance</button>
             </div>
-            <div data-constellation-section="coreRule">${coreBody}</div>
-        </section>
+        </div>`
+        : '';
 
-        <section class="constellation-drawer-section">
-            <div class="constellation-section-head">
-                <span class="constellation-section-index">2</span>
-                <div class="constellation-section-heading"><h3>Mechanics &amp; Mastery Checklist</h3><p>Step-by-step notes plus your own proof criteria.</p></div>
-                ${editButton('mechanics', 'mechanics')}
-            </div>
-            <div data-constellation-section="mechanics">${mechanicsBody}</div>
-            <div class="constellation-checklist">${checklistHtml}</div>
-            ${!readOnly ? `<div class="constellation-add-criterion">
-                <input id="constellation-checklist-input" type="text" maxlength="240" placeholder="+ Add criterion…" class="constellation-criterion-input" onkeydown="if(event.key==='Enter'){event.preventDefault();constellationAddChecklist();}">
-                <button type="button" onclick="constellationAddChecklist()" class="constellation-add-btn">Add</button>
-            </div>` : ''}
-        </section>
+    return `<h2 class="constellation-hero-title">${escapeHtml(node.title)}</h2>
+        ${coreRule ? `<div class="constellation-core-callout"><p class="constellation-core-rule">${escapeHtml(coreRule)}</p></div>` : ''}
+        ${mechanics ? `<section class="constellation-section">
+            <h3 class="constellation-section-title">Mechanics</h3>
+            <p class="constellation-note-prose">${escapeHtml(mechanics)}</p>
+        </section>` : ''}
+        ${checklistSection}
+        ${traps ? `<section class="constellation-section">
+            <h3 class="constellation-section-title">Traps &amp; Fixes</h3>
+            <p class="constellation-note-prose">${escapeHtml(traps)}</p>
+        </section>` : ''}
+        ${milestoneSection}
+        ${advancePrompt}`;
+}
 
-        <section class="constellation-drawer-section">
-            <div class="constellation-section-head">
-                <span class="constellation-section-index">3</span>
-                <div class="constellation-section-heading"><h3>Traps &amp; Fixes</h3><p>Recurring mistakes and the fix that neutralises them.</p></div>
-                ${editButton('trapsAndFixes', 'traps and fixes')}
-            </div>
-            <div data-constellation-section="trapsAndFixes">${trapsBody}</div>
-        </section>
 
-        <section class="constellation-drawer-section">
-            <div class="constellation-section-head">
-                <span class="constellation-section-index">4</span>
-                <div class="constellation-section-heading"><h3>Milestone Log &amp; Proof</h3><p>Dated breakthroughs, promotions, and clipboard screenshots.</p></div>
-            </div>
-            <div id="constellation-paste-zone" class="constellation-paste-zone" tabindex="0" role="note">
-                <span class="constellation-paste-icon" aria-hidden="true">📋</span>
-                <div class="min-w-0">
-                    <strong>Paste a screenshot</strong>
-                    <span>Ctrl+V / ⌘V — resized to 900px &amp; compressed under 180KB before saving.</span>
-                </div>
-            </div>
-            ${!readOnly ? `<div class="constellation-add-criterion constellation-add-note">
-                <textarea id="constellation-milestone-note" rows="1" maxlength="600" class="constellation-criterion-input" placeholder="+ Log what you proved today…" oninput="constellationAutoSizeNoteField(this)" onkeydown="if((event.metaKey||event.ctrlKey)&&event.key==='Enter'){event.preventDefault();constellationAddMilestone();}"></textarea>
-                <button type="button" onclick="constellationAddMilestone()" class="constellation-add-btn">Log</button>
-            </div>` : ''}
-            <div class="constellation-milestones">${milestoneHtml}</div>
-        </section>
+// --- Edit Mode body -------------------------------------------------------
 
-        <div class="constellation-drawer-footer">
-            <span class="text-[10px] font-mono text-slate-500">Updated ${escapeHtml(constellationFormatDate(node.updatedAt || node.createdAt))}</span>
-            ${!readOnly ? `<button type="button" class="constellation-danger-btn px-3 py-1.5 rounded-lg text-[11px]" onclick="constellationRequestDeleteNode()">Delete breakthrough</button>` : ''}
+function _constellationEditChecklist() {
+    const draft = constellationState.editDraft;
+    const checklist = draft.checklist || [];
+    const rows = checklist.map(item => `<div class="constellation-check is-editable">
+        <label class="constellation-check-label">
+            <input type="checkbox" ${item.done ? 'checked' : ''} onchange="constellationDraftChecklist(${_constellationJsArg(item.id)}, this.checked)">
+            <input type="text" maxlength="240" class="constellation-check-input" value="${escapeHtml(item.text)}" oninput="constellationDraftChecklistText(${_constellationJsArg(item.id)}, this.value)">
+        </label>
+        <button type="button" class="constellation-check-remove" onclick="constellationDraftRemoveChecklist(${_constellationJsArg(item.id)})" aria-label="Remove">×</button>
+    </div>`).join('');
+    return `<div class="constellation-field">
+        <span class="constellation-field-label">Checklist</span>
+        <div class="constellation-checklist">${rows}</div>
+        <div class="constellation-add-criterion">
+            <input id="constellation-checklist-input" type="text" maxlength="240" class="constellation-criterion-input" placeholder="Add" onkeydown="if(event.key==='Enter'){event.preventDefault();constellationDraftAddChecklist();}">
+            <button type="button" class="constellation-add-btn" onclick="constellationDraftAddChecklist()">+ Add</button>
+        </div>
+    </div>`;
+}
+
+function _constellationEditMilestones(node) {
+    const milestones = _constellationSortedMilestones(node);
+    const rows = milestones.map(milestone => `<div class="constellation-milestone">
+        <div class="constellation-milestone-head">
+            <span class="constellation-milestone-date">${escapeHtml(constellationFormatDate(milestone.date))}</span>
+            <span class="constellation-milestone-stage">${constellationStageMeta(milestone.stageReached).name}</span>
+            <button type="button" class="constellation-milestone-remove" onclick="constellationRemoveMilestone(${_constellationJsArg(milestone.id)}, event)" aria-label="Remove">×</button>
+        </div>
+        ${milestone.note ? `<p class="constellation-milestone-note">${escapeHtml(milestone.note)}</p>` : ''}
+        ${_constellationMilestoneProof(node, milestone)}
+    </div>`).join('');
+    return `<div class="constellation-field">
+        <span class="constellation-field-label">Milestones</span>
+        <div class="constellation-milestones">${rows}</div>
+        <div class="constellation-add-criterion">
+            <textarea id="constellation-milestone-note" rows="1" maxlength="600" class="constellation-criterion-input" placeholder="Log"></textarea>
+            <button type="button" class="constellation-add-btn" onclick="constellationAddMilestone()">Log</button>
+        </div>
+    </div>`;
+}
+
+function _constellationEditBody(node) {
+    const draft = constellationState.editDraft;
+    if (!draft) return '';
+    const stage = constellationNormalizeStage(node.stage);
+    const stageOptions = [];
+    for (let step = 1; step < stage; step += 1) {
+        stageOptions.push(`<option value="${step}">${constellationStageMeta(step).name}</option>`);
+    }
+    const stageField = stage > 1
+        ? `<div class="constellation-field">
+            <span class="constellation-field-label">Stage</span>
+            <select class="constellation-stepback-select" onchange="constellationStepBackStage(this.value)" aria-label="Step back a stage">
+                <option value="">${constellationStageMeta(stage).name}</option>
+                ${stageOptions.join('')}
+            </select>
+        </div>`
+        : '';
+    return `<div class="constellation-edit-grid">
+        <label class="constellation-field">
+            <span class="constellation-field-label">Title</span>
+            <input type="text" maxlength="90" class="constellation-input is-title" value="${escapeHtml(draft.title)}" oninput="constellationDraftField('title', this.value)">
+        </label>
+        <label class="constellation-field">
+            <span class="constellation-field-label">Core Rule</span>
+            <textarea rows="2" maxlength="280" class="constellation-textarea-input" oninput="constellationDraftField('coreRule', this.value)">${escapeHtml(draft.coreRule)}</textarea>
+        </label>
+        <label class="constellation-field">
+            <span class="constellation-field-label">Mechanics</span>
+            <textarea rows="5" maxlength="4000" class="constellation-textarea-input" oninput="constellationDraftField('mechanics', this.value)">${escapeHtml(draft.mechanics)}</textarea>
+        </label>
+        ${_constellationEditChecklist()}
+        <label class="constellation-field">
+            <span class="constellation-field-label">Traps &amp; Fixes</span>
+            <textarea rows="4" maxlength="4000" class="constellation-textarea-input" oninput="constellationDraftField('trapsAndFixes', this.value)">${escapeHtml(draft.trapsAndFixes)}</textarea>
+        </label>
+        ${_constellationEditMilestones(node)}
+        ${stageField}
+        <div class="constellation-modal-footer">
+            <button type="button" class="constellation-ghost-btn" onclick="constellationSprout(event, ${_constellationJsArg(node.id)})">+ Sprout Child</button>
+            <button type="button" class="constellation-danger-btn" onclick="constellationRequestDeleteNode()">Delete</button>
         </div>
     </div>`;
 }
@@ -2330,154 +2478,18 @@ function _constellationRenderDrawer() {
     const node = _constellationSelectedNode();
     if (!node) {
         body.innerHTML = '';
-        constellationState.editSection = null;
+        constellationState.editDraft = null;
         _constellationHideDrawer();
         return;
     }
-    // Spectators can never hold an open inline editor.
-    if (constellationState.readOnly || !_constellationIsSelf()) constellationState.editSection = null;
-    const domain = _constellationDomainById(node.domainId);
-    body.innerHTML = _constellationDrawerHeader(node, domain) + _constellationDrawerSections(node);
-    const editingField = constellationState.editSection;
-    if (editingField) {
-        // A re-render (checklist toggle, pin, remote echo) must not collapse the
-        // open editor back into a cramped scrollbar.
-        _constellationNextFrame(() => {
-            const editor = document.querySelector(`[data-constellation-edit-field="${editingField}"]`);
-            if (editor) constellationAutoSizeNoteField(editor);
-        });
-    }
+    // Spectators can never hold an open draft.
+    if (_constellationReadOnly()) constellationState.editDraft = null;
+    body.innerHTML = _constellationModalHeader(node)
+        + (constellationState.editDraft ? _constellationEditBody(node) : _constellationReadBody(node));
 }
 
 
-// ----------------------------------------------------------------------------
-// OPTIMISTIC FIELD EDITS + DEBOUNCED PERSISTENCE
-// ----------------------------------------------------------------------------
-
-// ----------------------------------------------------------------------------
-// READ-FIRST SECTION EDITING — click-to-edit morph, auto-grow, blur to save
-// ----------------------------------------------------------------------------
-
-const CONSTELLATION_EDITABLE_FIELDS = Object.freeze(['coreRule', 'mechanics', 'trapsAndFixes']);
-
-/** Grow the borderless textarea to its content so it never scrolls internally. */
-function constellationAutoSizeNoteField(el) {
-    if (!el || !el.style) return;
-    el.style.height = 'auto';
-    const height = Number(el.scrollHeight) || 0;
-    // +2px absorbs sub-pixel line-height rounding so the last line never clips.
-    el.style.height = `${Math.max(height + 2, 0)}px`;
-}
-
-function constellationStartSectionEdit(field, event) {
-    if (event && event.stopPropagation) event.stopPropagation();
-    if (!_constellationCanEdit()) return;
-    if (!CONSTELLATION_EDITABLE_FIELDS.includes(field)) return;
-    if (constellationState.editSection === field) return;
-    constellationState.editSection = field;
-    _constellationRenderDrawer();
-    _constellationNextFrame(() => {
-        const editor = document.querySelector(`[data-constellation-edit-field="${field}"]`);
-        if (!editor) return;
-        constellationAutoSizeNoteField(editor);
-        try { editor.focus(); } catch (e) {}
-        try {
-            const end = editor.value.length;
-            editor.setSelectionRange(end, end);
-        } catch (e) {}
-    });
-}
-
-function constellationHandleSectionInput(field, el) {
-    if (!el) return;
-    constellationAutoSizeNoteField(el);
-    constellationEditField(field, el.value);
-}
-
-function constellationHandleSectionKeydown(event, field) {
-    if (!event) return;
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-        event.preventDefault();
-        constellationEndSectionEdit(field);
-        return;
-    }
-    if (event.key === 'Escape') {
-        // Keep Escape local: finishing the edit must not also close the drawer.
-        event.preventDefault();
-        if (event.stopPropagation) event.stopPropagation();
-        constellationEndSectionEdit(field);
-    }
-}
-
-function constellationSectionReadKeydown(event, field) {
-    if (!event) return;
-    if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
-        event.preventDefault();
-        constellationStartSectionEdit(field);
-    }
-}
-
-/** Saves the section and morphs it straight back into calm read typography. */
-function constellationEndSectionEdit(field) {
-    if (constellationState.editSection !== field) return;
-    const editor = document.querySelector(`[data-constellation-edit-field="${field}"]`);
-    if (editor) constellationEditField(field, editor.value);
-    constellationState.editSection = null;
-    const node = _constellationSelectedNode();
-    const holder = document.querySelector(`[data-constellation-section="${field}"]`);
-    const copy = CONSTELLATION_SECTION_READ[field];
-    if (node && holder && copy) {
-        // Swap only this section so clicking "Add criterion" (which blurs the
-        // editor first) never loses the control the user just clicked.
-        holder.innerHTML = _constellationReadBlock(field, node[field], {
-            ...copy,
-            readOnly: constellationState.readOnly || !_constellationIsSelf()
-        });
-        return;
-    }
-    _constellationRenderDrawer();
-}
-
-function constellationEditTitle(value) {
-    if (!_constellationCanEdit(false)) return;
-    const node = _constellationSelectedNode();
-    if (!node) return;
-    const cleaned = String(value || '').replace(/\s+/g, ' ').slice(0, 90);
-    node.title = cleaned || 'Untitled Breakthrough';
-    node.updatedAt = new Date().toISOString();
-    _constellationQueueNodeSave(node.id);
-    _constellationRenderCanvas();
-}
-
-function constellationEditField(field, value) {
-    if (!_constellationCanEdit(false)) return;
-    if (!['coreRule', 'mechanics', 'trapsAndFixes'].includes(field)) return;
-    const node = _constellationSelectedNode();
-    if (!node) return;
-    const limits = { coreRule: 280, mechanics: 4000, trapsAndFixes: 4000 };
-    node[field] = String(value || '').slice(0, limits[field] || 4000);
-    node.updatedAt = new Date().toISOString();
-    _constellationQueueNodeSave(node.id);
-    _constellationRenderCanvas();
-}
-
-function constellationAddChecklist() {
-    if (!_constellationCanEdit()) return;
-    const node = _constellationSelectedNode();
-    const input = $('constellation-checklist-input');
-    if (!node || !input) return;
-    const text = String(input.value || '').trim();
-    if (!text) return;
-    node.checklist = node.checklist || [];
-    node.checklist.push({ id: _constellationGenerateId('chk'), text: text.slice(0, 240), done: false });
-    node.updatedAt = new Date().toISOString();
-    input.value = '';
-    _constellationRenderDrawer();
-    _constellationRenderCanvas();
-    _constellationPersistNode(node, { immediate: true });
-    setTimeout(() => { const next = $('constellation-checklist-input'); if (next) next.focus(); }, 30);
-    if (typeof playTone === 'function') playTone('save');
-}
+// --- In-modal actions (checklist + milestone log) -------------------------
 
 function constellationToggleChecklist(itemId, done) {
     if (!_constellationCanEdit(false)) return;
@@ -2487,46 +2499,25 @@ function constellationToggleChecklist(itemId, done) {
     if (!item) return;
     item.done = Boolean(done);
     node.updatedAt = new Date().toISOString();
-    _constellationRenderDrawer();
-    _constellationRenderCanvas();
     _constellationQueueNodeSave(node.id);
+    _constellationRenderCanvas();
+    const scroller = (typeof $ === 'function') ? $('constellation-drawer-body') : null;
+    const scrollTop = scroller ? scroller.scrollTop : 0;
+    _constellationRenderDrawer();
+    if (scroller) scroller.scrollTop = scrollTop;
     if (typeof playTone === 'function') playTone(item.done ? 'save' : 'delete');
     if (item.done && node.checklist.every(entry => entry.done) && typeof showToast === 'function') {
-        showToast({
-            title: '✓ Checklist complete',
-            subtitle: 'Every criterion is proven. Advance the stage when it feels earned — not before.',
-            icon: '✓',
-            tier: 'emerald',
-            duration: 2600
-        });
+        showToast({ title: '✓ Checklist complete', subtitle: '', icon: '✓', tier: 'emerald', duration: 2200 });
     }
-}
-
-function constellationRemoveChecklist(itemId, event) {
-    if (event && event.stopPropagation) event.stopPropagation();
-    if (!_constellationCanEdit()) return;
-    const node = _constellationSelectedNode();
-    if (!node) return;
-    node.checklist = (node.checklist || []).filter(item => item.id !== itemId);
-    node.updatedAt = new Date().toISOString();
-    _constellationRenderDrawer();
-    _constellationRenderCanvas();
-    _constellationPersistNode(node, { immediate: true });
 }
 
 function constellationAddMilestone() {
     if (!_constellationCanEdit()) return;
     const node = _constellationSelectedNode();
-    const input = $('constellation-milestone-note');
+    const input = (typeof $ === 'function') ? $('constellation-milestone-note') : null;
     if (!node || !input) return;
     const note = String(input.value || '').trim();
-    if (!note) {
-        if (typeof showToast === 'function') {
-            showToast({ title: '✍️ Add a few words', subtitle: 'Name the breakthrough so future-you remembers why it mattered.', icon: '✍️', tier: 'silver', duration: 2400 });
-        }
-        input.focus();
-        return;
-    }
+    if (!note) { input.focus(); return; }
     node.milestones = node.milestones || [];
     node.milestones.unshift({
         id: _constellationGenerateId('ms'),
@@ -2537,14 +2528,14 @@ function constellationAddMilestone() {
     });
     node.updatedAt = new Date().toISOString();
     input.value = '';
-    _constellationRenderDrawer();
     _constellationRenderCanvas();
+    _constellationRenderDrawer();
     _constellationPersistNode(node, { immediate: true });
-    setTimeout(() => { const next = $('constellation-milestone-note'); if (next) next.focus(); }, 30);
+    setTimeout(() => {
+        const next = $('constellation-milestone-note');
+        if (next) next.focus();
+    }, 30);
     if (typeof playTone === 'function') playTone('save');
-    if (typeof showToast === 'function') {
-        showToast({ title: '📓 Milestone Logged', subtitle: 'The proof is in the log. That is how mastery compounds.', icon: '📓', tier: 'gold', duration: 2200 });
-    }
 }
 
 function constellationRemoveMilestone(milestoneId, event) {
@@ -2554,11 +2545,12 @@ function constellationRemoveMilestone(milestoneId, event) {
     if (!node) return;
     node.milestones = (node.milestones || []).filter(item => item.id !== milestoneId);
     node.updatedAt = new Date().toISOString();
-    _constellationRenderDrawer();
     _constellationRenderCanvas();
+    _constellationRenderDrawer();
     _constellationPersistNode(node, { immediate: true });
     if (typeof playTone === 'function') playTone('delete');
 }
+
 
 
 // ----------------------------------------------------------------------------
@@ -2599,7 +2591,7 @@ async function constellationAdvanceStage() {
     const note = String(noteInput ? noteInput.value : '').trim();
     if (!note) {
         if (typeof showToast === 'function') {
-            showToast({ title: '✍️ What clicked?', subtitle: 'A few honest words keep the promotion earned.', icon: '✍️', tier: 'silver', duration: 2400 });
+            showToast({ title: '✍️ Add a note', subtitle: '', icon: '✍️', tier: 'silver', duration: 2200 });
         }
         if (noteInput) noteInput.focus();
         return;
@@ -2624,9 +2616,9 @@ async function constellationAdvanceStage() {
     playConstellationChime(nextMeta.stage);
 
     const messages = {
-        2: { title: '🔥 Drilling unlocked', subtitle: 'Reps are now compounding. Keep the reps honest.' },
-        3: { title: '✨ Reliable achieved', subtitle: 'Locked in. The skill shows up on demand.' },
-        4: { title: '✦ Keystone forged!', subtitle: 'Core pillar locked in. Second nature now.' }
+        2: { title: '🔥 Drilling', subtitle: 'Reps compounding' },
+        3: { title: '✨ Reliable', subtitle: 'On demand' },
+        4: { title: '✦ Keystone', subtitle: 'Second nature' }
     };
     const message = messages[nextMeta.stage];
     if (message && typeof showToast === 'function') {
@@ -2664,11 +2656,11 @@ async function constellationStepBackStage(value) {
     if (typeof playTone === 'function') playTone('delete');
     if (typeof showToast === 'function') {
         showToast({
-            title: `↺ Back to ${targetMeta.name}`,
-            subtitle: 'Honest calibration beats false mastery. Drill the basics again.',
+            title: `↺ ${targetMeta.name}`,
+            subtitle: '',
             icon: '↺',
             tier: 'silver',
-            duration: 2800
+            duration: 2200
         });
     }
 }
@@ -2843,11 +2835,11 @@ async function _constellationAddProofImage(file) {
         _constellationSetSaveStatus('Proof not saved', 'error');
         if (typeof showToast === 'function') {
             showToast({
-                title: '📎 Could not read that image',
-                subtitle: 'Try a PNG or JPG screenshot — Aureum resizes and compresses it automatically.',
+                title: '📎 Unreadable image',
+                subtitle: 'PNG or JPG',
                 icon: '📎',
                 tier: 'silver',
-                duration: 3200
+                duration: 2600
             });
         }
         return;
@@ -2856,11 +2848,11 @@ async function _constellationAddProofImage(file) {
         _constellationSetSaveStatus('Proof too heavy', 'error');
         if (typeof showToast === 'function') {
             showToast({
-                title: '📎 Screenshot still too heavy',
-                subtitle: `Compressed to ${Math.max(1, Math.round(result.bytes / 1024))}KB, but Aureum safely stores proofs under 180KB. Try cropping the screenshot first.`,
+                title: '📎 Too heavy',
+                subtitle: `${Math.max(1, Math.round(result.bytes / 1024))}KB · limit 180KB`,
                 icon: '📎',
                 tier: 'silver',
-                duration: 4200
+                duration: 3200
             });
         }
         return;
@@ -2870,11 +2862,11 @@ async function _constellationAddProofImage(file) {
         _constellationSetSaveStatus('Proof storage nearly full', 'warn');
         if (typeof showToast === 'function') {
             showToast({
-                title: '📎 Proof storage is nearly full',
-                subtitle: 'Remove an older screenshot from this breakthrough before adding another, so the document stays safely under Firestore limits.',
+                title: '📎 Storage full',
+                subtitle: 'Remove an older proof first',
                 icon: '📎',
                 tier: 'silver',
-                duration: 4200
+                duration: 3200
             });
         }
         return;
@@ -2895,10 +2887,10 @@ async function _constellationAddProofImage(file) {
     if (typeof showToast === 'function') {
         showToast({
             title: '📎 Proof attached',
-            subtitle: `Screenshot compressed to ${Math.max(1, Math.round(result.bytes / 1024))}KB and saved with the milestone.`,
+            subtitle: `${Math.max(1, Math.round(result.bytes / 1024))}KB`,
             icon: '📎',
             tier: 'gold',
-            duration: 2600
+            duration: 2200
         });
     }
 }
@@ -2927,8 +2919,11 @@ if (typeof module !== 'undefined' && module.exports) {
         constellationNormalizeDomain,
         constellationNormalizeNode,
         constellationComputeStats,
+        CONSTELLATION_CORE_RADIUS,
+        CONSTELLATION_RING_BASE,
+        CONSTELLATION_RING_GAP,
         constellationComputeLayout,
-        constellationEdgePath,
+        constellationEdgeLine,
         constellationBuildEdges,
         constellationCollectDescendantIds,
         constellationPlanNodeDelete,
