@@ -626,10 +626,14 @@
                         <svg id="constellation-edges" class="constellation-edges" aria-hidden="true" focusable="false"></svg>
                         <svg id="constellation-tether" class="constellation-tether" aria-hidden="true" focusable="false"></svg>
                         <div id="constellation-nodes" class="constellation-nodes"></div>
-                        <div id="constellation-root-target" class="constellation-root-target" aria-hidden="true">
-                            <span class="constellation-root-star">✦</span>
-                            <span>Make Root</span>
-                        </div>
+                    </div>
+
+                    <!-- DETACH DOCK — top-centre pill, shown only while re-parenting.
+                         It lives outside the transformed stage so it can never sit on
+                         top of a T1 root at the stage origin and steal its drops. -->
+                    <div id="constellation-root-target" class="constellation-root-target is-dock" aria-hidden="true">
+                        <span class="constellation-root-star" aria-hidden="true">✦</span>
+                        <span>Detach to Root</span>
                     </div>
 
                     <!-- FOCUS MODE — two read-only flanking display panels -->

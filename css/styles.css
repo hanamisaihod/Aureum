@@ -1111,7 +1111,35 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     stroke: rgba(148, 163, 184, 0.34);
     stroke-width: 1.5;
     stroke-linecap: round;
-    transition: stroke 0.3s ease, filter 0.3s ease;
+    transition: stroke 0.3s ease, opacity 0.3s ease;
+}
+/* Connector bloom without an SVG filter: one wide, low-alpha stroke sits under
+   the crisp line, so pan/zoom never pays for a Gaussian blur re-raster. ----- */
+.constellation-edge-glow {
+    fill: none;
+    stroke: rgba(148, 163, 184, 0.1);
+    stroke-width: 7;
+    stroke-linecap: round;
+    opacity: 0.55;
+    transition: stroke 0.3s ease, opacity 0.3s ease;
+}
+.constellation-edge-unit.is-warm .constellation-edge-glow {
+    stroke: rgba(252, 211, 77, 0.16);
+    opacity: 0.7;
+}
+.constellation-edge-unit.is-keystone .constellation-edge-glow {
+    stroke: rgba(252, 211, 77, 0.3);
+    stroke-width: 9;
+    opacity: 0.9;
+}
+.constellation-edge-unit.is-highway .constellation-edge-glow {
+    stroke: rgba(252, 211, 77, 0.36);
+    stroke-width: 10;
+    opacity: 1;
+}
+.constellation-edge-unit.is-highway.is-highway-hover .constellation-edge-glow {
+    stroke: rgba(254, 243, 199, 0.62);
+    stroke-width: 12;
 }
 .constellation-edge.is-warm {
     stroke: rgba(252, 211, 77, 0.46);
@@ -1120,50 +1148,49 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 .constellation-edge.is-keystone {
     stroke: rgba(252, 211, 77, 0.8);
     stroke-width: 2;
-    filter: drop-shadow(0 0 5px rgba(252, 211, 77, 0.45));
 }
 
 /* Focus Mode "highways" — every line touching the focused node is clickable */
 .constellation-edge.is-highway {
     stroke: rgba(252, 211, 77, 0.9);
     stroke-width: 2.4;
-    filter: drop-shadow(0 0 9px rgba(252, 211, 77, 0.5));
     animation: constellationHighwayBreathe 3.4s ease-in-out infinite;
 }
 .constellation-edge.is-highway.is-highway-hover {
     stroke: #fef3c7;
     stroke-width: 3;
-    filter: drop-shadow(0 0 15px rgba(252, 211, 77, 0.92));
     animation: none;
 }
-/* 22px transparent ribbon on the exact curve — zero precision required */
+/* 22px transparent ribbon on the exact curve — zero precision required.
+   Ribbons exist for every connector but only accept events while armed, so a
+   focus change never has to rebuild the SVG layer. ------------------------- */
 .constellation-edge-hit {
     fill: none;
     stroke: transparent;
     stroke-width: 22;
     stroke-linecap: round;
-    pointer-events: stroke;
+    pointer-events: none;
     cursor: pointer;
 }
+.constellation-edge-hit.is-armed { pointer-events: stroke; }
 @keyframes constellationHighwayBreathe {
     0%, 100% { opacity: 0.82; }
     50% { opacity: 1; }
 }
 
-/* Neural energy pulses — native SVG motion along the exact connector path --- */
+/* Neural energy pulses — native SVG motion along the exact connector path.
+   The glow is a radialGradient halo, never a drop-shadow filter. ----------- */
 .constellation-pulse {
     pointer-events: none;
     opacity: 0.7;
 }
-.constellation-pulse.is-cool {
-    fill: #7dd3fc;
-    filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.75));
+.constellation-pulse.is-cool { opacity: 0.75; }
+.constellation-pulse.is-warm { opacity: 0.92; }
+.constellation-pulse-halo {
+    pointer-events: none;
+    opacity: 0.55;
 }
-.constellation-pulse.is-warm {
-    fill: #fcd34d;
-    opacity: 0.92;
-    filter: drop-shadow(0 0 6px rgba(252, 211, 77, 0.85));
-}
+.constellation-pulse-group.is-warm .constellation-pulse-halo { opacity: 0.7; }
 
 
 /* True circular orbital nodes -------------------------------------------- */
@@ -1514,51 +1541,58 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     stroke-width: 2;
     stroke-linecap: round;
     stroke-dasharray: 9 8;
-    filter: drop-shadow(0 0 6px rgba(252, 211, 77, 0.65));
     animation: constellationTetherFlow 0.7s linear infinite;
 }
 .constellation-tether-hand {
     fill: #fcd34d;
-    filter: drop-shadow(0 0 8px rgba(252, 211, 77, 0.8));
 }
 @keyframes constellationTetherFlow {
     to { stroke-dashoffset: -34; }
 }
 
-/* Centre drop target — detach a branch back to T1 ------------------------- */
+/* Detach dock — a top-centre floating pill, shown only while re-parenting a
+   branch that already has a parent. It lives outside the transformed stage, so
+   the T1 root sitting at the stage origin (0, 0) always keeps its own drops. */
 .constellation-root-target {
     position: absolute;
-    z-index: 4;
+    top: 18px;
+    left: 50%;
+    z-index: 44;
     display: none;
-    flex-direction: column;
     align-items: center;
-    justify-content: space-between;
-    width: 196px;
-    height: 196px;
-    padding: 10px 0 14px;
-    border-radius: 50%;
-    transform: translate(-50%, -50%);
+    gap: 0.45rem;
+    max-width: calc(100% - 32px);
+    padding: 0.5rem 1rem;
+    border-radius: 9999px;
+    transform: translateX(-50%);
     color: #fcd34d;
     font-size: 10px;
     font-weight: 900;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-    background: radial-gradient(circle, transparent 56%, rgba(245, 158, 11, 0.1) 70%, transparent 82%);
+    white-space: nowrap;
+    background: rgba(9, 13, 21, 0.82);
     border: 1.5px dashed rgba(252, 211, 77, 0.55);
-    box-shadow: 0 0 26px rgba(245, 158, 11, 0.22), inset 0 0 26px rgba(245, 158, 11, 0.08);
+    box-shadow: 0 0 26px rgba(245, 158, 11, 0.22), inset 0 0 18px rgba(245, 158, 11, 0.08);
     pointer-events: none;
-    transition: box-shadow 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+    transition: box-shadow 0.2s ease, border-color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
     animation: constellationRootBreathe 3.2s ease-in-out infinite;
 }
-.constellation-root-target.is-visible { display: flex; }
+.constellation-root-target.is-visible {
+    display: flex;
+    /* Interactive while armed: click-to-detach works as well as drag-to-drop. */
+    pointer-events: auto;
+    cursor: pointer;
+}
 .constellation-root-target.is-hover {
     border-style: solid;
     border-color: #fcd34d;
-    box-shadow: 0 0 40px rgba(252, 211, 77, 0.6), inset 0 0 26px rgba(252, 211, 77, 0.25);
-    transform: translate(-50%, -50%) scale(1.06);
+    background: rgba(69, 52, 18, 0.92);
+    box-shadow: 0 0 40px rgba(252, 211, 77, 0.6), inset 0 0 22px rgba(252, 211, 77, 0.22);
+    transform: translateX(-50%) scale(1.04);
     animation: none;
 }
-.constellation-root-star { font-size: 20px; line-height: 1; margin-bottom: 4px; }
+.constellation-root-star { font-size: 14px; line-height: 1; }
 @keyframes constellationRootBreathe {
     0%, 100% { opacity: 0.72; }
     50% { opacity: 1; }
@@ -1658,9 +1692,16 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 }
 .constellation-domain-menu-btn:hover { color: #f8fafc; background: rgba(255, 255, 255, 0.08); }
 
+@media (max-width: 1100px) {
+    /* Clear the top-left HUD row before the dock column has room. */
+    .constellation-root-target { top: 68px; }
+}
+
 @media (max-width: 640px) {
     .constellation-hud-tl { top: 10px; left: 10px; right: 10px; }
     .constellation-hud-tr { top: auto; bottom: 10px; left: 10px; right: auto; }
+    /* The detach dock clears the top HUD row on narrow screens. */
+    .constellation-root-target { top: 64px; }
 }
 
 
@@ -2367,6 +2408,6 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
         transition-duration: 0.01ms !important;
     }
     /* Neural pulses stay in the DOM but never animate. */
-    .constellation-pulse { display: none !important; }
+    .constellation-pulse-group { display: none !important; }
 }
 

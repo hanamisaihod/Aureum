@@ -26,6 +26,10 @@ const {
     constellationPlanUpdates,
     constellationNodeMatches,
     constellationDataUrlBytes,
+    constellationNormalizeTabId,
+    constellationResolveDropTarget,
+    CONSTELLATION_DEFAULT_TAB,
+    CONSTELLATION_TARGET_RADIUS,
     CONSTELLATION_RING_BASE,
     CONSTELLATION_RING_GAP,
     CONSTELLATION_CORE_RADIUS,
@@ -478,4 +482,83 @@ test('measures encoded image payload bytes for the 180KB guard', () => {
     assert.equal(constellationDataUrlBytes(''), 0);
     assert.equal(constellationDataUrlBytes(null), 0);
 });
+
+test('resolves the ✕ return tab and defaults to the chronicle deck', () => {
+    // The router's real id is `chronicles`; the planning name is accepted too.
+    assert.equal(CONSTELLATION_DEFAULT_TAB, 'chronicles');
+    assert.equal(constellationNormalizeTabId('chronicle'), 'chronicles');
+    assert.equal(constellationNormalizeTabId('Chronicles'), 'chronicles');
+    assert.equal(constellationNormalizeTabId('sanctuary'), 'sanctuary');
+    assert.equal(constellationNormalizeTabId('horizon'), 'horizon');
+    assert.equal(constellationNormalizeTabId('forge'), 'forge');
+    // Constellation itself is never a valid destination.
+    assert.equal(constellationNormalizeTabId('constellation'), null);
+    assert.equal(constellationNormalizeTabId(''), null);
+    assert.equal(constellationNormalizeTabId(null), null);
+    assert.equal(constellationNormalizeTabId('nonsense'), null);
+});
+
+test('node circles always win the magnetic drop, including a T1 root at (0, 0)', () => {
+    // A single T1 root sits dead-centre; a T4 leaf orbits further out.
+    const centers = new Map([
+        ['t1_root', { x: 0, y: 0 }],
+        ['t4_leaf', { x: 200, y: 0 }]
+    ]);
+
+    // Dropping exactly on the origin must resolve to the T1 root, never "detach".
+    const onRoot = constellationResolveDropTarget({ x: 0, y: 0 }, centers, new Set(['source']));
+    assert.equal(onRoot.nodeId, 't1_root');
+    assert.equal(onRoot.distance, 0);
+
+    // Nearest valid circle wins when two are in range.
+    const nearest = constellationResolveDropTarget({ x: 195, y: 0 }, centers, new Set(['source']));
+    assert.equal(nearest.nodeId, 't4_leaf');
+
+    // Self + descendants are never targets.
+    const blocked = constellationResolveDropTarget({ x: 0, y: 0 }, centers, new Set(['t1_root']));
+    assert.equal(blocked.nodeId, null);
+
+    // Outside the snap radius nothing is targeted, so the detach dock can arm.
+    const far = constellationResolveDropTarget({ x: 0, y: 400 }, centers, new Set());
+    assert.equal(far.nodeId, null);
+    assert.equal(far.distance, Infinity);
+
+    // Plain objects work too (no Map required) and a missing point is safe.
+    assert.equal(constellationResolveDropTarget({ x: 4, y: 4 }, { t1_root: { x: 0, y: 0 } }, []).nodeId, 't1_root');
+    assert.equal(constellationResolveDropTarget(null, centers, []).nodeId, null);
+    assert.equal(constellationResolveDropTarget({ x: 0, y: 0 }, null, []).nodeId, null);
+    // The default radius is the exported magnetic snap radius.
+    assert.equal(
+        constellationResolveDropTarget({ x: CONSTELLATION_TARGET_RADIUS, y: 0 }, centers, new Set()).nodeId,
+        't1_root'
+    );
+});
+
+test('a deeper branch dropped on a T1 root adopts that root, never its parent', () => {
+    const nodes = [
+        node('t1_root'),
+        node('t2', 't1_root'),
+        node('t3', 't2'),
+        node('t4', 't3'),
+        node('other_root', null),
+        node('other_child', 'other_root')
+    ];
+
+    // T3 → T1 root: the new parent is the target node itself, not its (null) parent.
+    const depthFix = constellationPlanReparent(nodes, 't3', 't1_root');
+    assert.equal(depthFix.valid, true);
+    assert.equal(depthFix.parentId, 't1_root');
+    assert.notEqual(depthFix.parentId, nodes.find(entry => entry.id === 't1_root').parentId);
+    assert.equal(depthFix.changed, true);
+
+    // T4 → a node with its own parent keeps the exact target id.
+    const nestedFix = constellationPlanReparent(nodes, 't4', 'other_child');
+    assert.equal(nestedFix.valid, true);
+    assert.equal(nestedFix.parentId, 'other_child');
+    assert.notEqual(nestedFix.parentId, 'other_root');
+
+    // Dropping onto a descendant is still refused, so no loops can form.
+    assert.equal(constellationPlanReparent(nodes, 't2', 't4').valid, false);
+});
+
 

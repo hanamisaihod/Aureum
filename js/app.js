@@ -249,12 +249,19 @@ function updateUserSwitcherUI(){
     renderTodoList();renderDuoHUDCards();
 }
 
-function switchTab(t){
+function switchTab(t, options){
+    const opts = (options && typeof options === 'object') ? options : {};
     if(t==='hourglass')t='crucible';
     // Constellation is opt-in: a stale hash/route can never reveal the view.
     if(t==='constellation'&&typeof constellationIsEnabled==='function'&&!constellationIsEnabled()){
         t='chronicles';
         try{ if(window.location.hash==='#constellation')history.replaceState(null,'','#chronicles'); }catch(e){}
+    }
+    // Remember where the operator came from so Constellation's ✕ can return there.
+    if(t==='constellation'&&opts.rememberPrevious!==false
+        &&typeof activeTab!=='undefined'&&activeTab&&activeTab!=='constellation'
+        &&typeof constellationRememberPreviousTab==='function'){
+        constellationRememberPreviousTab(activeTab);
     }
     if(t!=='forge'){
         goalsTargetsLocked=true;
