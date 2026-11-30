@@ -300,17 +300,30 @@ function constellationComputeLayout(nodes, options = {}) {
     };
 }
 
-function constellationEdgePath(from, to) {
-    if (!from || !to) return '';
-    const x1 = _constellationRound(from.x);
-    const y1 = _constellationRound(from.y);
-    const x2 = _constellationRound(to.x);
-    const y2 = _constellationRound(to.y);
-    const bend = Math.max(28, Math.abs(y2 - y1) * 0.55);
-    return `M ${x1} ${y1} C ${x1} ${_constellationRound(y1 + bend)}, ${x2} ${_constellationRound(y2 - bend)}, ${x2} ${y2}`;
+/**
+ * Smooth vertical cubic bezier between a parent's bottom-center and a child's
+ * top-center. Both control points sit on the vertical midpoint so the curve
+ * leaves/enters the cards perfectly perpendicular — no S-kinks, no drift.
+ */
+function _constellationConnectorPath(startX, startY, endX, endY) {
+    const x1 = _constellationRound(startX);
+    const y1 = _constellationRound(startY);
+    const x2 = _constellationRound(endX);
+    const y2 = _constellationRound(endY);
+    const midY = _constellationRound(y1 + (y2 - y1) * 0.5);
+    return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
 }
 
-/** Parent → child bezier connectors for the SVG layer. */
+function constellationEdgePath(from, to) {
+    if (!from || !to) return '';
+    return _constellationConnectorPath(from.x, from.y, to.x, to.y);
+}
+
+/**
+ * Pure, layout-only connector builder kept for unit tests and previews. The
+ * live canvas measures rendered cards instead (redrawConstellationEdges), so
+ * padding offsets or cards that grow with long rules can never drift.
+ */
 function constellationBuildEdges(nodes, layout) {
     if (!layout || !layout.positions || typeof layout.positions.get !== 'function') return [];
     const list = Array.isArray(nodes) ? nodes : [];
@@ -460,13 +473,16 @@ const constellationState = {
     needsFit: true,
     focusNodeId: null,
     advancePromptOpen: false,
+    editSection: null,
     saveTimers: new Map(),
     drag: null,
     bound: false,
     promptResolver: null,
     confirmResolver: null,
     confirmOptions: [],
-    resizeTimer: null
+    resizeTimer: null,
+    edgeObserver: null,
+    observedEdgeTargets: []
 };
 
 
@@ -629,10 +645,12 @@ function constellationTeardownListeners() {
 
 function constellationTeardown(redirect = true) {
     constellationTeardownListeners();
+    _constellationTeardownEdgeObserver();
     constellationState.subscribed = false;
     constellationState.enabled = false;
     constellationState.selectedNodeId = null;
     constellationState.advancePromptOpen = false;
+    constellationState.editSection = null;
     constellationState.drag = null;
     _constellationHideDrawer();
     constellationApplyNavVisibility(false);
@@ -1039,6 +1057,7 @@ function _constellationHandleResize() {
         constellationState.resizeTimer = null;
         if (constellationState.needsFit) constellationFitAll(false);
         else _constellationApplyViewportTransform(false);
+        redrawConstellationEdges();
     }, 140);
 }
 
@@ -1509,6 +1528,115 @@ function _constellationNextFrame(callback) {
     else setTimeout(callback, 16);
 }
 
+/**
+ * Offset of a rendered card inside the transformed stage. Walks the
+ * offsetParent chain so nested wrappers can never skew the connector maths,
+ * and never reads getBoundingClientRect (which would bake the pan/zoom
+ * transform — and any CSS scale — into the measurement).
+ */
+function _constellationOffsetInside(el, root) {
+    let x = 0;
+    let y = 0;
+    let current = el;
+    let guard = 0;
+    while (current && current !== root && guard < 32) {
+        x += current.offsetLeft || 0;
+        y += current.offsetTop || 0;
+        current = current.offsetParent;
+        guard += 1;
+    }
+    return { x, y };
+}
+
+/**
+ * Rebuilds every parent → child connector from the *real* rendered card boxes.
+ * The SVG layer and the cards share `.constellation-stage`, so the coordinates
+ * are local to the same transformed container and stay pixel-perfect at 60%,
+ * 100% and 140% zoom while panning.
+ */
+function redrawConstellationEdges() {
+    if (typeof document === 'undefined') return;
+    const svg = (typeof $ === 'function') ? $('constellation-edges') : null;
+    const nodesEl = (typeof $ === 'function') ? $('constellation-nodes') : null;
+    const stageEl = (typeof $ === 'function') ? $('constellation-stage') : null;
+    if (!svg || !nodesEl || !stageEl) return;
+    // Both layers must live inside the same transformed stage or nothing lines up.
+    if (svg.parentNode !== stageEl || nodesEl.parentNode !== stageEl) return;
+
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+    const cardById = new Map();
+    nodesEl.querySelectorAll('.constellation-node[data-node-id]').forEach(card => {
+        const id = card.getAttribute('data-node-id');
+        if (id) cardById.set(id, card);
+    });
+    if (!cardById.size) return;
+
+    const nodeById = new Map();
+    (constellationState.nodes || []).forEach(node => {
+        if (node && node.id && !nodeById.has(node.id)) nodeById.set(node.id, node);
+    });
+
+    const ownerDocument = svg.ownerDocument || document;
+    const fragment = ownerDocument.createDocumentFragment();
+    cardById.forEach((cardEl, nodeId) => {
+        const node = nodeById.get(nodeId);
+        const parentId = node ? node.parentId : null;
+        if (!parentId) return;
+        const parentEl = cardById.get(parentId);
+        const parentNode = nodeById.get(parentId);
+        if (!parentEl || !parentNode) return;
+
+        const parentBox = _constellationOffsetInside(parentEl, stageEl);
+        const childBox = _constellationOffsetInside(cardEl, stageEl);
+        const startX = parentBox.x + parentEl.offsetWidth / 2;
+        const startY = parentBox.y + parentEl.offsetHeight;
+        const endX = childBox.x + cardEl.offsetWidth / 2;
+        const endY = childBox.y;
+
+        const path = ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('class', constellationNormalizeStage(parentNode.stage) >= 4
+            ? 'constellation-edge is-keystone'
+            : 'constellation-edge');
+        path.setAttribute('d', _constellationConnectorPath(startX, startY, endX, endY));
+        fragment.appendChild(path);
+    });
+    svg.appendChild(fragment);
+}
+
+/**
+ * Watches the stage box *and* every rendered card, so multi-line titles, long
+ * Core Rules or late-loading webfonts can never shift a card out from under
+ * its connector.
+ */
+function _constellationSyncEdgeObserver() {
+    if (typeof ResizeObserver !== 'function') return;
+    const stageEl = (typeof $ === 'function') ? $('constellation-stage') : null;
+    const nodesEl = (typeof $ === 'function') ? $('constellation-nodes') : null;
+    if (!stageEl) return;
+    if (!constellationState.edgeObserver) {
+        constellationState.edgeObserver = new ResizeObserver(() => _constellationNextFrame(redrawConstellationEdges));
+    }
+    const observer = constellationState.edgeObserver;
+    (constellationState.observedEdgeTargets || []).forEach(el => {
+        try { observer.unobserve(el); } catch (e) {}
+    });
+    const targets = [stageEl];
+    if (nodesEl) nodesEl.querySelectorAll('.constellation-node').forEach(card => targets.push(card));
+    targets.forEach(el => {
+        try { observer.observe(el); } catch (e) {}
+    });
+    constellationState.observedEdgeTargets = targets;
+}
+
+function _constellationTeardownEdgeObserver() {
+    if (constellationState.edgeObserver) {
+        try { constellationState.edgeObserver.disconnect(); } catch (e) {}
+        constellationState.edgeObserver = null;
+    }
+    constellationState.observedEdgeTargets = [];
+}
+
 function renderConstellationView(options = {}) {
     const view = (typeof $ === 'function') ? $('view-constellation') : null;
     if (!view) return;
@@ -1633,8 +1761,9 @@ function _constellationRenderCanvas() {
         stageEl.style.height = '100%';
         stageEl.style.transform = '';
         nodesEl.innerHTML = '';
-        svg.innerHTML = '';
-        svg.setAttribute('viewBox', '0 0 1 1');
+        while (svg.firstChild) svg.removeChild(svg.firstChild);
+        // Release stale card references from the resize observer.
+        _constellationSyncEdgeObserver();
         return;
     }
 
@@ -1645,14 +1774,6 @@ function _constellationRenderCanvas() {
     const height = layout.height + padding * 2;
     stageEl.style.width = `${width}px`;
     stageEl.style.height = `${height}px`;
-    svg.setAttribute('width', String(width));
-    svg.setAttribute('height', String(height));
-    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-
-    const edges = constellationBuildEdges(nodes, layout);
-    svg.innerHTML = edges.map(edge =>
-        `<path class="constellation-edge ${edge.parentStage >= 4 ? 'is-keystone' : ''}" d="${edge.path}"></path>`
-    ).join('');
 
     const hasFilter = Boolean(constellationState.search.trim()) || constellationState.stageFilter !== 'all';
     nodesEl.innerHTML = nodes.map(node => {
@@ -1676,6 +1797,13 @@ function _constellationRenderCanvas() {
             <button type="button" class="constellation-sprout" onclick="constellationSprout(event, ${_constellationJsArg(node.id)})" title="Sprout a child breakthrough" aria-label="Sprout a child breakthrough">+</button>
         </div>`;
     }).join('');
+
+    // Connectors are measured from the rendered cards themselves — never from
+    // the pre-layout positions — so the padding offset and any card that grows
+    // with a multi-line title / long Core Rule stays perfectly anchored.
+    redrawConstellationEdges();
+    _constellationNextFrame(redrawConstellationEdges);
+    _constellationSyncEdgeObserver();
 
     if (constellationState.focusNodeId) {
         const focusId = constellationState.focusNodeId;
@@ -1881,6 +2009,15 @@ function _constellationBindStatic() {
         drawer.addEventListener('paste', _constellationHandlePaste);
     }
 
+    // Edges must survive late webfont swaps and any stage box change.
+    _constellationSyncEdgeObserver();
+    if (typeof document !== 'undefined' && document.fonts && document.fonts.ready
+        && typeof document.fonts.ready.then === 'function') {
+        document.fonts.ready
+            .then(() => _constellationNextFrame(redrawConstellationEdges))
+            .catch(() => {});
+    }
+
     if (typeof document !== 'undefined' && document.addEventListener) {
         document.addEventListener('click', _constellationOnDocumentClick);
         document.addEventListener('keydown', _constellationOnKeyDown);
@@ -1930,6 +2067,7 @@ function openConstellationNode(nodeId) {
     }
     constellationState.selectedNodeId = node.id;
     constellationState.advancePromptOpen = false;
+    constellationState.editSection = null;
     _constellationRenderDrawer();
     const drawer = $('constellation-drawer');
     const backdrop = $('constellation-drawer-backdrop');
@@ -1956,6 +2094,7 @@ function closeConstellationDrawer(event) {
     _constellationFlushSaves();
     constellationState.selectedNodeId = null;
     constellationState.advancePromptOpen = false;
+    constellationState.editSection = null;
     _constellationHideDrawer();
 }
 
@@ -2029,6 +2168,51 @@ function _constellationTime(value) {
     return Number.isFinite(time) ? time : 0;
 }
 
+/** Borderless, auto-grown editor shared by every prose section. */
+function _constellationNoteEditor(field, value, maxLength, options = {}) {
+    const isCore = options.variant === 'core';
+    // Newlines in a placeholder must be encoded or browsers flatten them.
+    const placeholder = escapeHtml(String(options.placeholder || '')).replace(/\n/g, '&#10;');
+    return `<div class="constellation-edit-shell">
+        <textarea id="constellation-edit-${field}" data-constellation-edit-field="${field}" rows="2" maxlength="${maxLength}" class="constellation-note-input${isCore ? ' is-core' : ''}" placeholder="${placeholder}" oninput="constellationHandleSectionInput('${field}', this)" onblur="constellationEndSectionEdit('${field}')" onkeydown="constellationHandleSectionKeydown(event, '${field}')">${escapeHtml(value)}</textarea>
+        <div class="constellation-edit-actions">
+            <span class="constellation-edit-hint">Auto-saves · ⌘/Ctrl + Enter to finish</span>
+            <button type="button" class="constellation-done-btn" onclick="constellationEndSectionEdit('${field}')">Done</button>
+        </div>
+    </div>`;
+}
+
+/** Calm, borderless read typography — clicking it morphs into the editor. */
+function _constellationReadBlock(field, value, options = {}) {
+    const readOnly = Boolean(options.readOnly);
+    const isCore = options.variant === 'core';
+    const text = String(value || '').trim();
+    const body = text
+        ? `<p class="${isCore ? 'constellation-core-rule' : 'constellation-note-prose'}">${escapeHtml(text)}</p>`
+        : `<p class="constellation-note-empty">${escapeHtml(String(options.placeholder || ''))}</p>`;
+    const classes = isCore ? 'constellation-core-callout' : 'constellation-section-read';
+    if (readOnly) return `<div class="${classes} is-readonly">${body}</div>`;
+    const label = options.label ? ` aria-label="Edit ${escapeHtml(options.label)}"` : '';
+    return `<div class="${classes}" role="button" tabindex="0"${label} onclick="constellationStartSectionEdit('${field}')" onkeydown="constellationSectionReadKeydown(event, '${field}')">${body}</div>`;
+}
+
+/** Shared read-mode copy so a section can re-render itself in place. */
+const CONSTELLATION_SECTION_READ = Object.freeze({
+    coreRule: Object.freeze({
+        variant: 'core',
+        label: 'core rule',
+        placeholder: '+ Add the golden rule that made this click…'
+    }),
+    mechanics: Object.freeze({
+        label: 'mechanics',
+        placeholder: '+ Add mechanics or steps…'
+    }),
+    trapsAndFixes: Object.freeze({
+        label: 'traps and fixes',
+        placeholder: '+ Add a trap and the fix that neutralises it…'
+    })
+});
+
 function _constellationDrawerSections(node) {
     const readOnly = constellationState.readOnly || !_constellationIsSelf();
     const checklist = node.checklist || [];
@@ -2041,7 +2225,7 @@ function _constellationDrawerSections(node) {
             </label>
             ${!readOnly ? `<button type="button" class="constellation-check-remove" onclick="constellationRemoveChecklist(${_constellationJsArg(item.id)}, event)" aria-label="Remove criterion">×</button>` : ''}
         </div>`).join('')
-        : '<p class="text-[11px] text-slate-500 italic">No criteria yet — add the first visible proof of mastery.</p>';
+        : '<p class="constellation-note-empty is-small">No criteria yet — add the first visible proof of mastery.</p>';
 
     const milestoneHtml = milestones.length
         ? milestones.map(milestone => {
@@ -2059,42 +2243,65 @@ function _constellationDrawerSections(node) {
                 </button>` : ''}
             </div>`;
         }).join('')
-        : '<p class="text-[11px] text-slate-500 italic">No milestones yet. Log the moment it first clicked.</p>';
+        : '<p class="constellation-note-empty is-small">No milestones yet. Log the moment it first clicked.</p>';
+
+    const coreEditing = !readOnly && constellationState.editSection === 'coreRule';
+    const mechanicsEditing = !readOnly && constellationState.editSection === 'mechanics';
+    const trapsEditing = !readOnly && constellationState.editSection === 'trapsAndFixes';
+
+    const coreBody = coreEditing
+        ? _constellationNoteEditor('coreRule', node.coreRule, 280, { variant: 'core', placeholder: 'e.g. Values first, details second.' })
+        : _constellationReadBlock('coreRule', node.coreRule, { ...CONSTELLATION_SECTION_READ.coreRule, readOnly });
+
+    const mechanicsBody = mechanicsEditing
+        ? _constellationNoteEditor('mechanics', node.mechanics, 4000, { placeholder: 'How the skill actually works, step by step…' })
+        : _constellationReadBlock('mechanics', node.mechanics, { ...CONSTELLATION_SECTION_READ.mechanics, readOnly });
+
+    const trapsBody = trapsEditing
+        ? _constellationNoteEditor('trapsAndFixes', node.trapsAndFixes, 4000, { placeholder: 'Mistake → Fix\ne.g. Rushing values → Block 90 seconds before rendering.' })
+        : _constellationReadBlock('trapsAndFixes', node.trapsAndFixes, { ...CONSTELLATION_SECTION_READ.trapsAndFixes, readOnly });
+
+    const editButton = (field, label) => (readOnly || constellationState.editSection === field)
+        ? ''
+        : `<button type="button" class="constellation-edit-btn" onclick="constellationStartSectionEdit('${field}', event)" aria-label="Edit ${label}">Edit</button>`;
 
     return `<div class="constellation-drawer-sections">
         <section class="constellation-drawer-section">
             <div class="constellation-section-head">
                 <span class="constellation-section-index">1</span>
-                <div><h3>Core Rule</h3><p>The 1–2 sentences shown on the canvas.</p></div>
+                <div class="constellation-section-heading"><h3>Core Rule</h3><p>The 1–2 sentences shown on the canvas.</p></div>
+                ${editButton('coreRule', 'core rule')}
             </div>
-            <textarea rows="2" maxlength="280" class="constellation-textarea" placeholder="e.g. Values first, details second." ${readOnly ? 'disabled' : ''} oninput="constellationEditField('coreRule', this.value)">${escapeHtml(node.coreRule)}</textarea>
+            <div data-constellation-section="coreRule">${coreBody}</div>
         </section>
 
         <section class="constellation-drawer-section">
             <div class="constellation-section-head">
                 <span class="constellation-section-index">2</span>
-                <div><h3>Mechanics &amp; Mastery Checklist</h3><p>Step-by-step notes plus your own proof criteria.</p></div>
+                <div class="constellation-section-heading"><h3>Mechanics &amp; Mastery Checklist</h3><p>Step-by-step notes plus your own proof criteria.</p></div>
+                ${editButton('mechanics', 'mechanics')}
             </div>
-            <textarea rows="4" class="constellation-textarea" placeholder="How the skill actually works, step by step…" ${readOnly ? 'disabled' : ''} oninput="constellationEditField('mechanics', this.value)">${escapeHtml(node.mechanics)}</textarea>
-            <div class="constellation-checklist mt-2.5">${checklistHtml}</div>
-            ${!readOnly ? `<div class="flex items-center gap-2 mt-2">
-                <input id="constellation-checklist-input" type="text" maxlength="240" placeholder="Add criterion…" class="constellation-inline-input" onkeydown="if(event.key==='Enter'){event.preventDefault();constellationAddChecklist();}">
-                <button type="button" onclick="constellationAddChecklist()" class="constellation-add-btn">+ Add criterion</button>
+            <div data-constellation-section="mechanics">${mechanicsBody}</div>
+            <div class="constellation-checklist">${checklistHtml}</div>
+            ${!readOnly ? `<div class="constellation-add-criterion">
+                <input id="constellation-checklist-input" type="text" maxlength="240" placeholder="+ Add criterion…" class="constellation-criterion-input" onkeydown="if(event.key==='Enter'){event.preventDefault();constellationAddChecklist();}">
+                <button type="button" onclick="constellationAddChecklist()" class="constellation-add-btn">Add</button>
             </div>` : ''}
         </section>
 
         <section class="constellation-drawer-section">
             <div class="constellation-section-head">
                 <span class="constellation-section-index">3</span>
-                <div><h3>Traps &amp; Fixes</h3><p>Recurring mistakes and the fix that neutralises them.</p></div>
+                <div class="constellation-section-heading"><h3>Traps &amp; Fixes</h3><p>Recurring mistakes and the fix that neutralises them.</p></div>
+                ${editButton('trapsAndFixes', 'traps and fixes')}
             </div>
-            <textarea rows="4" class="constellation-textarea" placeholder="Mistake → Fix&#10;e.g. Rushing values → Block 90 seconds before rendering." ${readOnly ? 'disabled' : ''} oninput="constellationEditField('trapsAndFixes', this.value)">${escapeHtml(node.trapsAndFixes)}</textarea>
+            <div data-constellation-section="trapsAndFixes">${trapsBody}</div>
         </section>
 
         <section class="constellation-drawer-section">
             <div class="constellation-section-head">
                 <span class="constellation-section-index">4</span>
-                <div><h3>Milestone Log &amp; Proof</h3><p>Dated breakthroughs, promotions, and clipboard screenshots.</p></div>
+                <div class="constellation-section-heading"><h3>Milestone Log &amp; Proof</h3><p>Dated breakthroughs, promotions, and clipboard screenshots.</p></div>
             </div>
             <div id="constellation-paste-zone" class="constellation-paste-zone" tabindex="0" role="note">
                 <span class="constellation-paste-icon" aria-hidden="true">📋</span>
@@ -2103,11 +2310,11 @@ function _constellationDrawerSections(node) {
                     <span>Ctrl+V / ⌘V — resized to 900px &amp; compressed under 180KB before saving.</span>
                 </div>
             </div>
-            ${!readOnly ? `<div class="mt-2 space-y-2">
-                <textarea id="constellation-milestone-note" rows="2" class="constellation-textarea" maxlength="600" placeholder="What did you prove today?"></textarea>
-                <button type="button" onclick="constellationAddMilestone()" class="constellation-add-btn w-full">+ Log milestone</button>
+            ${!readOnly ? `<div class="constellation-add-criterion constellation-add-note">
+                <textarea id="constellation-milestone-note" rows="1" maxlength="600" class="constellation-criterion-input" placeholder="+ Log what you proved today…" oninput="constellationAutoSizeNoteField(this)" onkeydown="if((event.metaKey||event.ctrlKey)&&event.key==='Enter'){event.preventDefault();constellationAddMilestone();}"></textarea>
+                <button type="button" onclick="constellationAddMilestone()" class="constellation-add-btn">Log</button>
             </div>` : ''}
-            <div class="constellation-milestones mt-3">${milestoneHtml}</div>
+            <div class="constellation-milestones">${milestoneHtml}</div>
         </section>
 
         <div class="constellation-drawer-footer">
@@ -2123,17 +2330,113 @@ function _constellationRenderDrawer() {
     const node = _constellationSelectedNode();
     if (!node) {
         body.innerHTML = '';
+        constellationState.editSection = null;
         _constellationHideDrawer();
         return;
     }
+    // Spectators can never hold an open inline editor.
+    if (constellationState.readOnly || !_constellationIsSelf()) constellationState.editSection = null;
     const domain = _constellationDomainById(node.domainId);
     body.innerHTML = _constellationDrawerHeader(node, domain) + _constellationDrawerSections(node);
+    const editingField = constellationState.editSection;
+    if (editingField) {
+        // A re-render (checklist toggle, pin, remote echo) must not collapse the
+        // open editor back into a cramped scrollbar.
+        _constellationNextFrame(() => {
+            const editor = document.querySelector(`[data-constellation-edit-field="${editingField}"]`);
+            if (editor) constellationAutoSizeNoteField(editor);
+        });
+    }
 }
 
 
 // ----------------------------------------------------------------------------
 // OPTIMISTIC FIELD EDITS + DEBOUNCED PERSISTENCE
 // ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// READ-FIRST SECTION EDITING — click-to-edit morph, auto-grow, blur to save
+// ----------------------------------------------------------------------------
+
+const CONSTELLATION_EDITABLE_FIELDS = Object.freeze(['coreRule', 'mechanics', 'trapsAndFixes']);
+
+/** Grow the borderless textarea to its content so it never scrolls internally. */
+function constellationAutoSizeNoteField(el) {
+    if (!el || !el.style) return;
+    el.style.height = 'auto';
+    const height = Number(el.scrollHeight) || 0;
+    // +2px absorbs sub-pixel line-height rounding so the last line never clips.
+    el.style.height = `${Math.max(height + 2, 0)}px`;
+}
+
+function constellationStartSectionEdit(field, event) {
+    if (event && event.stopPropagation) event.stopPropagation();
+    if (!_constellationCanEdit()) return;
+    if (!CONSTELLATION_EDITABLE_FIELDS.includes(field)) return;
+    if (constellationState.editSection === field) return;
+    constellationState.editSection = field;
+    _constellationRenderDrawer();
+    _constellationNextFrame(() => {
+        const editor = document.querySelector(`[data-constellation-edit-field="${field}"]`);
+        if (!editor) return;
+        constellationAutoSizeNoteField(editor);
+        try { editor.focus(); } catch (e) {}
+        try {
+            const end = editor.value.length;
+            editor.setSelectionRange(end, end);
+        } catch (e) {}
+    });
+}
+
+function constellationHandleSectionInput(field, el) {
+    if (!el) return;
+    constellationAutoSizeNoteField(el);
+    constellationEditField(field, el.value);
+}
+
+function constellationHandleSectionKeydown(event, field) {
+    if (!event) return;
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        constellationEndSectionEdit(field);
+        return;
+    }
+    if (event.key === 'Escape') {
+        // Keep Escape local: finishing the edit must not also close the drawer.
+        event.preventDefault();
+        if (event.stopPropagation) event.stopPropagation();
+        constellationEndSectionEdit(field);
+    }
+}
+
+function constellationSectionReadKeydown(event, field) {
+    if (!event) return;
+    if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+        event.preventDefault();
+        constellationStartSectionEdit(field);
+    }
+}
+
+/** Saves the section and morphs it straight back into calm read typography. */
+function constellationEndSectionEdit(field) {
+    if (constellationState.editSection !== field) return;
+    const editor = document.querySelector(`[data-constellation-edit-field="${field}"]`);
+    if (editor) constellationEditField(field, editor.value);
+    constellationState.editSection = null;
+    const node = _constellationSelectedNode();
+    const holder = document.querySelector(`[data-constellation-section="${field}"]`);
+    const copy = CONSTELLATION_SECTION_READ[field];
+    if (node && holder && copy) {
+        // Swap only this section so clicking "Add criterion" (which blurs the
+        // editor first) never loses the control the user just clicked.
+        holder.innerHTML = _constellationReadBlock(field, node[field], {
+            ...copy,
+            readOnly: constellationState.readOnly || !_constellationIsSelf()
+        });
+        return;
+    }
+    _constellationRenderDrawer();
+}
 
 function constellationEditTitle(value) {
     if (!_constellationCanEdit(false)) return;

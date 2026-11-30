@@ -153,7 +153,12 @@ test('builds smooth cubic bezier connectors with keystone stage metadata', () =>
     assert.match(edges[0].path, /^M .+ C .+, .+, .+$/);
 
     const direct = constellationEdgePath({ x: 10, y: 20 }, { x: 10, y: 120 });
-    assert.equal(direct, 'M 10 20 C 10 75, 10 65, 10 120');
+    assert.equal(direct, 'M 10 20 C 10 70, 10 70, 10 120');
+
+    // Both control points share the vertical midpoint, so the curve leaves the
+    // parent's bottom-center and enters the child's top-center perpendicularly.
+    const branched = constellationEdgePath({ x: 100, y: 0 }, { x: 40, y: 200 });
+    assert.equal(branched, 'M 100 0 C 100 100, 40 100, 40 200');
 });
 
 test('collects every descendant exactly once and survives cycles', () => {
