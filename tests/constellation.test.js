@@ -106,10 +106,10 @@ test('circular node geometry and hold timing stay in lockstep', () => {
     assert.equal(CONSTELLATION_CARD_WIDTH, 148);
     assert.equal(CONSTELLATION_CARD_HEIGHT, 148);
 
-    // 180ms grace, then the remaining 1.82s fills the radial progress ring.
-    assert.equal(CONSTELLATION_HOLD_GRACE_MS, 180);
-    assert.equal(CONSTELLATION_HOLD_TOTAL_MS, 2000);
-    assert.equal(CONSTELLATION_HOLD_FILL_MS, 1820);
+    // 140ms grace, then the remaining 860ms fills the radial progress ring.
+    assert.equal(CONSTELLATION_HOLD_GRACE_MS, 140);
+    assert.equal(CONSTELLATION_HOLD_TOTAL_MS, 1000);
+    assert.equal(CONSTELLATION_HOLD_FILL_MS, 860);
     assert.equal(CONSTELLATION_HOLD_GRACE_MS + CONSTELLATION_HOLD_FILL_MS, CONSTELLATION_HOLD_TOTAL_MS);
 });
 
@@ -445,6 +445,11 @@ test('computes progress counters and honours search + stage filters', () => {
     assert.equal(constellationNodeMatches(nodes[3], 'values', 'drilling'), false);
     assert.equal(constellationNodeMatches(nodes[3], '', 'keystones'), true);
     assert.equal(constellationNodeMatches(nodes[1], '', 'drilling'), true);
+    // Stage 3 filter: Reliable nodes only, nothing else leaks through.
+    assert.equal(constellationNodeMatches(nodes[2], '', 'reliable'), true);
+    assert.equal(constellationNodeMatches(nodes[2], 'reliable', 'reliable'), true);
+    assert.equal(constellationNodeMatches(nodes[1], '', 'reliable'), false);
+    assert.equal(constellationNodeMatches(nodes[3], '', 'reliable'), false);
 });
 
 test('measures encoded image payload bytes for the 180KB guard', () => {

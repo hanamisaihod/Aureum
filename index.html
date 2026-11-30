@@ -632,6 +632,12 @@
                         </div>
                     </div>
 
+                    <!-- FOCUS MODE — two read-only flanking display panels -->
+                    <div id="constellation-focus" class="constellation-focus" aria-hidden="true">
+                        <aside id="constellation-focus-left" class="constellation-focus-panel is-left" role="region" aria-label="Identity"></aside>
+                        <aside id="constellation-focus-right" class="constellation-focus-panel is-right" role="region" aria-label="Field notes"></aside>
+                    </div>
+
                     <!-- EMPTY STATE — one action, nothing else -->
                     <div id="constellation-empty" class="constellation-empty hidden">
                         <button type="button" id="constellation-empty-btn" onclick="constellationOpenCreateRoot()" class="constellation-empty-btn">+ First Breakthrough</button>
@@ -656,6 +662,7 @@
                         <div id="constellation-stage-filters" class="constellation-pill-group" role="group" aria-label="Filter by stage">
                             <button type="button" data-stage="all" onclick="constellationSetStageFilter('all')" class="constellation-filter-pill is-active" aria-pressed="true">All</button>
                             <button type="button" data-stage="drilling" onclick="constellationSetStageFilter('drilling')" class="constellation-filter-pill" aria-pressed="false">Drilling</button>
+                            <button type="button" data-stage="reliable" onclick="constellationSetStageFilter('reliable')" class="constellation-filter-pill" aria-pressed="false">Reliable</button>
                             <button type="button" data-stage="keystones" onclick="constellationSetStageFilter('keystones')" class="constellation-filter-pill" aria-pressed="false">Keystones</button>
                         </div>
                         <button type="button" onclick="constellationExit()" class="constellation-hud-pill is-icon" title="Exit" aria-label="Exit Constellation">✕</button>
@@ -1099,9 +1106,9 @@
         <div id="hud-info-popup-body" class="space-y-3"></div>
     </div>
 
-    <!-- CONSTELLATION — FIELD GUIDE MODAL -->
+    <!-- CONSTELLATION — EDIT MODAL (edit mode only) -->
     <div id="constellation-drawer-backdrop" class="constellation-drawer-backdrop" onclick="closeConstellationDrawer()" aria-hidden="true"></div>
-    <div id="constellation-drawer" class="constellation-drawer" role="dialog" aria-modal="true" aria-label="Breakthrough field guide" aria-hidden="true" tabindex="-1">
+    <div id="constellation-drawer" class="constellation-drawer" role="dialog" aria-modal="true" aria-label="Edit breakthrough" aria-hidden="true" tabindex="-1">
         <div id="constellation-drawer-body" class="constellation-drawer-body custom-scroll"></div>
     </div>
 
