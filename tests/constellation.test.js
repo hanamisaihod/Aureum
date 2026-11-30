@@ -15,6 +15,7 @@ const {
     constellationComputeLayout,
     constellationEdgeLine,
     constellationBuildEdges,
+    constellationHighwayTarget,
     constellationCollectDescendantIds,
     constellationGetDescendantIds,
     constellationParentCandidates,
@@ -227,6 +228,25 @@ test('builds straight razor connectors anchored to card centres', () => {
     assert.equal(constellationEdgeLine({ x: 10, y: 20 }, { x: 10, y: 120 }), 'M 10 20 L 10 120');
     assert.equal(constellationEdgeLine({ x: 100, y: 0 }, { x: 40, y: 200 }), 'M 100 0 L 40 200');
     assert.equal(constellationEdgeLine(null, { x: 1, y: 2 }), '');
+});
+
+test('routes focus-mode highways to the far end of every connected line', () => {
+    const nodes = [node('root'), node('a', 'root'), node('b', 'a'), node('c', 'root')];
+    const edges = constellationBuildEdges(nodes, constellationComputeLayout(nodes));
+    const focused = 'a';
+
+    // Both the incoming (root→a) and outgoing (a→b) lines become highways.
+    const targets = edges
+        .map(edge => constellationHighwayTarget(edge, focused))
+        .filter(Boolean)
+        .sort();
+    assert.deepEqual(targets, ['b', 'root']);
+
+    // Lines that never touch the focus stay inert.
+    const unrelated = edges.find(edge => edge.childId === 'c');
+    assert.equal(constellationHighwayTarget(unrelated, focused), null);
+    assert.equal(constellationHighwayTarget(edges[0], null), null);
+    assert.equal(constellationHighwayTarget(null, focused), null);
 });
 
 test('collects every descendant exactly once and survives cycles', () => {

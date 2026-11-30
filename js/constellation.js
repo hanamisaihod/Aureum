@@ -23,7 +23,8 @@ const CONSTELLATION_CARD_HEIGHT = 148;
 const CONSTELLATION_HOLD_GRACE_MS = 140;
 const CONSTELLATION_HOLD_TOTAL_MS = 1000;
 const CONSTELLATION_HOLD_FILL_MS = CONSTELLATION_HOLD_TOTAL_MS - CONSTELLATION_HOLD_GRACE_MS;
-const CONSTELLATION_HOLD_DRIFT_PX = 9;
+const CONSTELLATION_HOLD_DRIFT_PX = 6;      // early drag cancels the hold
+const CONSTELLATION_PAN_THRESHOLD_PX = 6;   // movement that starts a canvas pan
 const CONSTELLATION_TARGET_RADIUS = 92;
 const CONSTELLATION_ROOT_TARGET_RADIUS = 88;
 const CONSTELLATION_HOLD_RING_RADIUS = 76;
@@ -388,6 +389,17 @@ function constellationBuildEdges(nodes, layout) {
     return edges;
 }
 
+/**
+ * Highway routing for Focus Mode: the far end of any connector touching the
+ * focused node, or null for every unrelated line.
+ */
+function constellationHighwayTarget(edge, focusedId) {
+    if (!edge || !focusedId) return null;
+    if (edge.parentId === focusedId) return edge.childId || null;
+    if (edge.childId === focusedId) return edge.parentId || null;
+    return null;
+}
+
 
 
 /** Recursive descendant ids, cycle-safe and excluding the node itself. */
@@ -672,6 +684,7 @@ const constellationState = {
     hold: null,
     reparent: null,
     suppressNodeClickUntil: 0,
+    suppressEdgeClickUntil: 0,
     renderedPositions: new Map(),
     pasteBound: false,
     bound: false,
@@ -767,6 +780,11 @@ function _constellationNodesForDomain(domainId) {
 
 function _constellationFindNode(nodeId) {
     return constellationState.nodes.find(node => node.id === nodeId) || null;
+}
+
+/** Focus Mode's live focus target — null whenever both panels are closed. */
+function _constellationFocusedId() {
+    return constellationState.focusModeId || null;
 }
 
 function _constellationLocalKeys(user) {
@@ -1939,6 +1957,7 @@ function redrawConstellationEdges() {
         const childBox = _constellationOffsetInside(cardEl, stageEl);
         edges.push({
             childId: nodeId,
+            parentId,
             childStage: constellationNormalizeStage(node.stage),
             parentStage: constellationNormalizeStage(parentNode.stage),
             x1: _constellationRound(parentBox.x + parentEl.offsetWidth / 2),
@@ -1948,8 +1967,12 @@ function redrawConstellationEdges() {
         });
     });
 
+    // Focus Mode turns every connector touching the focused node into a
+    // clickable "highway"; the focused id is part of the signature so a focus
+    // change always rebuilds the hit paths.
+    const focusedId = _constellationFocusedId();
     // Cards only move when the layout changes — never restart pulses otherwise.
-    const signature = edges.map(edge => `${edge.childId}:${edge.x1},${edge.y1}>${edge.x2},${edge.y2}@${edge.childStage}${edge.parentStage}`).join('|');
+    const signature = `${focusedId || '-'}|${edges.map(edge => `${edge.childId}:${edge.x1},${edge.y1}>${edge.x2},${edge.y2}@${edge.childStage}${edge.parentStage}`).join('|')}`;
     if (signature === constellationState.edgeSignature) return;
     constellationState.edgeSignature = signature;
 
@@ -1961,10 +1984,12 @@ function redrawConstellationEdges() {
     const fragment = ownerDocument.createDocumentFragment();
     edges.forEach(edge => {
         const warm = edge.childStage >= 3;
+        const highwayTargetId = constellationHighwayTarget(edge, focusedId);
         const line = ownerDocument.createElementNS(SVG_NS, 'line');
-        line.setAttribute('class', edge.childStage >= 4
+        const baseClass = edge.childStage >= 4
             ? 'constellation-edge is-keystone'
-            : (warm ? 'constellation-edge is-warm' : 'constellation-edge'));
+            : (warm ? 'constellation-edge is-warm' : 'constellation-edge');
+        line.setAttribute('class', highwayTargetId ? `${baseClass} is-highway` : baseClass);
         line.setAttribute('x1', String(edge.x1));
         line.setAttribute('y1', String(edge.y1));
         line.setAttribute('x2', String(edge.x2));
@@ -1986,6 +2011,31 @@ function redrawConstellationEdges() {
             pulse.appendChild(motion);
             fragment.appendChild(pulse);
         });
+
+        // Zero-precision hit path: 22px transparent ribbon riding the exact
+        // curve, only ever created for a connector touching the focused node.
+        if (highwayTargetId) {
+            const hit = ownerDocument.createElementNS(SVG_NS, 'line');
+            hit.setAttribute('class', 'constellation-edge-hit');
+            hit.setAttribute('fill', 'none');
+            hit.setAttribute('stroke', 'transparent');
+            hit.setAttribute('stroke-width', '22');
+            hit.setAttribute('pointer-events', 'stroke');
+            hit.setAttribute('x1', String(edge.x1));
+            hit.setAttribute('y1', String(edge.y1));
+            hit.setAttribute('x2', String(edge.x2));
+            hit.setAttribute('y2', String(edge.y2));
+            hit.setAttribute('data-target-node-id', highwayTargetId);
+            hit.addEventListener('mouseenter', () => {
+                line.classList.add('is-highway-hover');
+                _constellationHoverHighway(highwayTargetId, true);
+            });
+            hit.addEventListener('mouseleave', () => {
+                line.classList.remove('is-highway-hover');
+                _constellationHoverHighway(highwayTargetId, false);
+            });
+            fragment.appendChild(hit);
+        }
     });
     svg.appendChild(fragment);
 }
@@ -2156,6 +2206,17 @@ function _constellationRenderNebula(layout) {
     nebula.classList.add('is-visible');
 }
 
+/** Bottom-rim action glyphs — identical 15px inline SVGs, tinted in CSS. */
+const CONSTELLATION_ACTION_ICONS = Object.freeze({
+    add: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>',
+    edit: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4.5 19.5 5.7 15l9.9-9.9a2.1 2.1 0 0 1 3 3L8.7 18l-4.2 1.5Z"></path><path d="m14.1 6.6 3.3 3.3"></path></svg>',
+    delete: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h16"></path><path d="M9.5 7V4.8h5V7"></path><path d="m6.4 7 1 12.2h9.2L17.6 7"></path><path d="M10.2 10.8v5.4"></path><path d="M13.8 10.8v5.4"></path></svg>'
+});
+
+function _constellationActionIcon(kind) {
+    return CONSTELLATION_ACTION_ICONS[kind] || '';
+}
+
 function _constellationRenderCanvas() {
     const stageEl = $('constellation-stage');
     const nodesEl = $('constellation-nodes');
@@ -2233,9 +2294,9 @@ function _constellationRenderCanvas() {
                 ${node.coreRule ? `<div class="constellation-node-rule">${escapeHtml(node.coreRule)}</div>` : ''}
             </button>
             ${readOnly ? '' : `<div class="constellation-node-actions" role="group" aria-label="Node actions">
-                <button type="button" class="constellation-action" onclick="constellationSprout(event, ${_constellationJsArg(node.id)})" aria-label="Add child">+</button>
-                <button type="button" class="constellation-action" onclick="constellationEditNode(event, ${_constellationJsArg(node.id)})" aria-label="Edit">✎</button>
-                <button type="button" class="constellation-action is-danger" onclick="constellationDeleteNode(event, ${_constellationJsArg(node.id)})" aria-label="Delete">🗑</button>
+                <button type="button" class="constellation-action is-add" onclick="constellationSprout(event, ${_constellationJsArg(node.id)})" aria-label="Add child" title="Add child">${_constellationActionIcon('add')}</button>
+                <button type="button" class="constellation-action is-edit" onclick="constellationEditNode(event, ${_constellationJsArg(node.id)})" aria-label="Edit" title="Edit">${_constellationActionIcon('edit')}</button>
+                <button type="button" class="constellation-action is-danger" onclick="constellationDeleteNode(event, ${_constellationJsArg(node.id)})" aria-label="Delete" title="Delete">${_constellationActionIcon('delete')}</button>
             </div>`}
         </div>`;
     }).join('');
@@ -2529,18 +2590,11 @@ function _constellationTrapsRows(text) {
     }).join('')}</div>`;
 }
 
-/** Left panel — identity, lineage chips and the core-rule callout. */
+/** Left panel — identity, stage pill, pin/edit/close and the core-rule callout. */
 function _constellationFocusIdentity(node) {
     const readOnly = _constellationReadOnly();
     const stage = constellationNormalizeStage(node.stage);
     const meta = constellationStageMeta(stage);
-    const parent = node.parentId ? _constellationFindNode(node.parentId) : null;
-    const children = constellationState.nodes.filter(item => item && item.parentId === node.id && item.domainId === node.domainId);
-    const chips = [
-        parent ? `<button type="button" class="constellation-lineage-chip" onclick="openConstellationNode(${_constellationJsArg(parent.id)})" aria-label="${escapeHtml(parent.title)}">← Parent</button>` : '',
-        ...children.slice(0, 2).map(child => `<button type="button" class="constellation-lineage-chip" onclick="openConstellationNode(${_constellationJsArg(child.id)})" aria-label="${escapeHtml(child.title)}">Child →</button>`),
-        children.length > 2 ? `<span class="constellation-lineage-more">+${children.length - 2}</span>` : ''
-    ].filter(Boolean).join('');
     const coreRule = String(node.coreRule || '').trim();
 
     return `<div class="constellation-focus-bar">
@@ -2550,7 +2604,6 @@ function _constellationFocusIdentity(node) {
         <button type="button" class="constellation-icon-btn constellation-focus-close" onclick="constellationExitFocus(event)" aria-label="Close">✕</button>
     </div>
     <h2 class="constellation-focus-title">${escapeHtml(node.title)}</h2>
-    ${chips ? `<div class="constellation-focus-lineage">${chips}</div>` : ''}
     ${coreRule ? `<div class="constellation-core-callout constellation-focus-rule"><p class="constellation-core-rule">${escapeHtml(coreRule)}</p></div>` : ''}`;
 }
 
@@ -2603,6 +2656,8 @@ function _constellationRenderFocus() {
     if (nodesEl && nodesEl.querySelectorAll) {
         nodesEl.querySelectorAll('.constellation-node[data-node-id]').forEach(card => {
             card.classList.toggle('is-focused', Boolean(node) && card.getAttribute('data-node-id') === node.id);
+            // A stale hover ring must never outlive the highway that lit it.
+            card.classList.remove('is-highway-target');
         });
     }
     if (viewport && viewport.classList) viewport.classList.toggle('has-focus', Boolean(node));
@@ -2611,35 +2666,54 @@ function _constellationRenderFocus() {
         host.setAttribute('aria-hidden', 'true');
         left.innerHTML = '';
         right.innerHTML = '';
+        redrawConstellationEdges();
         return;
     }
     left.innerHTML = _constellationFocusIdentity(node);
     right.innerHTML = _constellationFocusNotes(node);
     host.classList.add('is-open');
     host.setAttribute('aria-hidden', 'false');
+    // Highway hit paths follow focus, so the edge layer re-syncs right here.
+    redrawConstellationEdges();
 }
 
-function _constellationOnPointerDown(event) {
-    if (event.button !== undefined && event.button !== 0 && event.pointerType === 'mouse') return;
-    const target = event.target;
-    const interactive = Boolean(target && target.closest
-        && target.closest('.constellation-hud, .constellation-hud-cluster, .constellation-node, .constellation-empty, .constellation-focus'));
-    if (interactive) return;
-    // Pressing empty space while a branch is armed is an explicit cancel.
-    if (constellationState.reparent) _constellationCancelReparent();
-    // Empty canvas is also the documented way out of Focus Mode.
-    if (constellationState.focusModeId) constellationExitFocus();
+/**
+ * Unified pan tracking. A press is only *armed* here; the viewport starts
+ * panning once the pointer travels CONSTELLATION_PAN_THRESHOLD_PX, so a plain
+ * click on a node, connector or empty space still behaves like a click.
+ */
+function _constellationArmPan(event, fromNode) {
     const viewport = _constellationViewport();
-    if (!viewport) return;
+    // Nothing rendered = nothing to pan (and the empty-state CTA stays crisp).
+    if (!viewport || !constellationState.layout) return;
     constellationState.drag = {
         pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
         panX: constellationState.view.panX,
-        panY: constellationState.view.panY
+        panY: constellationState.view.panY,
+        fromNode: Boolean(fromNode),
+        active: false
     };
-    viewport.classList.add('is-panning');
-    try { viewport.setPointerCapture(event.pointerId); } catch (e) {}
+}
+
+function _constellationOnPointerDown(event) {
+    if (event.button !== undefined && event.button !== 0 && event.pointerType === 'mouse') return;
+    const target = event.target;
+    // Panels, HUD clusters and the 3 node action buttons own the press.
+    const blocked = Boolean(target && target.closest
+        && target.closest('.constellation-hud, .constellation-hud-cluster, .constellation-focus, .constellation-node-actions'));
+    if (blocked) return;
+    const onNode = Boolean(target && target.closest && target.closest('.constellation-node'));
+    const onHighway = Boolean(target && target.closest && target.closest('.constellation-edge-hit'));
+    // Re-Parent Mode owns dragging: a node press is a drop target, anything else cancels.
+    if (constellationState.reparent) {
+        if (!onNode) _constellationCancelReparent();
+        return;
+    }
+    // Empty canvas exits Focus Mode; nodes and highway lines keep it open.
+    if (!onNode && !onHighway && constellationState.focusModeId) constellationExitFocus();
+    _constellationArmPan(event, onNode);
 }
 
 function _constellationOnPointerMove(event) {
@@ -2647,6 +2721,22 @@ function _constellationOnPointerMove(event) {
     if (!drag || drag.pointerId !== event.pointerId) return;
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
+    if (!drag.active) {
+        if (Math.hypot(dx, dy) < CONSTELLATION_PAN_THRESHOLD_PX) return;
+        // A live re-parent tether already owns this gesture.
+        if (constellationState.reparent) {
+            constellationState.drag = null;
+            return;
+        }
+        drag.active = true;
+        // Dragging off a node early cancels the 1s hold and pans instead.
+        if (drag.fromNode) _constellationClearHold(true);
+        const viewport = _constellationViewport();
+        if (viewport) {
+            viewport.classList.add('is-panning');
+            try { viewport.setPointerCapture(event.pointerId); } catch (e) {}
+        }
+    }
     constellationState.view = {
         scale: constellationState.view.scale,
         panX: drag.panX + dx,
@@ -2656,10 +2746,16 @@ function _constellationOnPointerMove(event) {
 }
 
 function _constellationEndPointer(event) {
+    const drag = constellationState.drag;
     const viewport = _constellationViewport();
     if (viewport) {
         viewport.classList.remove('is-panning');
         try { if (event && event.pointerId !== undefined) viewport.releasePointerCapture(event.pointerId); } catch (e) {}
+    }
+    // A real pan must never be mistaken for a highway or node click.
+    if (drag && drag.active) {
+        constellationState.suppressEdgeClickUntil = Date.now() + 350;
+        if (drag.fromNode) constellationState.suppressNodeClickUntil = Date.now() + 350;
     }
     constellationState.drag = null;
 }
@@ -2700,6 +2796,39 @@ function _constellationNodeCard(nodeId) {
         if (cards[index].getAttribute('data-node-id') === String(nodeId)) return cards[index];
     }
     return null;
+}
+
+/** Hover preview: ring the highway's destination node. */
+function _constellationHoverHighway(targetNodeId, active) {
+    const card = _constellationNodeCard(targetNodeId);
+    if (!card || !card.classList) return;
+    card.classList.toggle('is-highway-target', Boolean(active));
+}
+
+/** Glides Focus Mode to a connected node without ever closing the panels. */
+function _constellationGlideFocus(nodeId) {
+    const node = _constellationFindNode(nodeId);
+    if (!node) return;
+    if (node.domainId && node.domainId !== constellationState.activeDomainId) return;
+    constellationState.focusModeId = node.id;
+    constellationState.selectedNodeId = node.id;
+    _constellationRenderFocus();
+    constellationFocusNode(node.id, true);
+}
+
+/** Highway click: a <6px gesture glides the camera, a drag already panned. */
+function _constellationOnHighwayClick(event) {
+    if (!constellationState.focusModeId) return;
+    if (Date.now() < (constellationState.suppressEdgeClickUntil || 0)) return;
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const hit = target.closest('.constellation-edge-hit');
+    if (!hit) return;
+    const targetId = hit.getAttribute('data-target-node-id');
+    if (!targetId) return;
+    if (event.preventDefault) event.preventDefault();
+    if (event.stopPropagation) event.stopPropagation();
+    _constellationGlideFocus(targetId);
 }
 
 /** Card centre in stage space (unscaled, including the layout padding). */
@@ -2806,6 +2935,12 @@ function _constellationActivateReparent(hold, clientX, clientY) {
     clearTimeout(hold.graceTimer);
     clearTimeout(hold.timer);
     constellationState.hold = null;
+    // The hold won the gesture: any armed pan must never fire afterwards.
+    if (constellationState.drag) {
+        constellationState.drag = null;
+        const viewport = _constellationViewport();
+        if (viewport) viewport.classList.remove('is-panning');
+    }
 
     const source = _constellationFindNode(hold.sourceId);
     if (!source) {
@@ -3199,6 +3334,7 @@ function _constellationBindStatic() {
         // Capture phase: the hold timer starts before pan/click handlers run.
         viewport.addEventListener('pointerdown', _constellationOnNodePointerDown, true);
         viewport.addEventListener('click', _constellationOnReparentClick, true);
+        viewport.addEventListener('click', _constellationOnHighwayClick);
         viewport.addEventListener('contextmenu', _constellationOnContextMenu);
         viewport.addEventListener('pointerdown', _constellationOnPointerDown);
         viewport.addEventListener('pointermove', _constellationOnPointerMove);
@@ -4010,6 +4146,7 @@ if (typeof module !== 'undefined' && module.exports) {
         constellationComputeLayout,
         constellationEdgeLine,
         constellationBuildEdges,
+        constellationHighwayTarget,
         constellationCollectDescendantIds,
         constellationGetDescendantIds,
         constellationParentCandidates,

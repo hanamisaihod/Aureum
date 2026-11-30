@@ -971,7 +971,8 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 @supports (height: 100dvh) {
     .constellation-viewport { height: 100dvh; }
 }
-.constellation-viewport.is-panning { cursor: grabbing; }
+.constellation-viewport.is-panning,
+.constellation-viewport.is-panning * { cursor: grabbing !important; }
 
 /* Atmospheric plane — drifting star dust behind everything ------------------ */
 .constellation-atmosphere {
@@ -1120,6 +1121,33 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     stroke: rgba(252, 211, 77, 0.8);
     stroke-width: 2;
     filter: drop-shadow(0 0 5px rgba(252, 211, 77, 0.45));
+}
+
+/* Focus Mode "highways" — every line touching the focused node is clickable */
+.constellation-edge.is-highway {
+    stroke: rgba(252, 211, 77, 0.9);
+    stroke-width: 2.4;
+    filter: drop-shadow(0 0 9px rgba(252, 211, 77, 0.5));
+    animation: constellationHighwayBreathe 3.4s ease-in-out infinite;
+}
+.constellation-edge.is-highway.is-highway-hover {
+    stroke: #fef3c7;
+    stroke-width: 3;
+    filter: drop-shadow(0 0 15px rgba(252, 211, 77, 0.92));
+    animation: none;
+}
+/* 22px transparent ribbon on the exact curve — zero precision required */
+.constellation-edge-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 22;
+    stroke-linecap: round;
+    pointer-events: stroke;
+    cursor: pointer;
+}
+@keyframes constellationHighwayBreathe {
+    0%, 100% { opacity: 0.82; }
+    50% { opacity: 1; }
 }
 
 /* Neural energy pulses — native SVG motion along the exact connector path --- */
@@ -1282,12 +1310,12 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 .constellation-node-actions {
     position: absolute;
     left: 50%;
-    bottom: -16px;
+    bottom: -18px;
     z-index: 7;
     display: flex;
     align-items: center;
-    gap: 1px;
-    padding: 2px;
+    gap: 3px;
+    padding: 3px;
     border-radius: 9999px;
     background: rgba(8, 13, 22, 0.97);
     border: 1px solid rgba(148, 163, 184, 0.32);
@@ -1304,24 +1332,54 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     pointer-events: auto;
     transform: translateX(-50%) translateY(0) scale(1);
 }
+/* Three equal 28px cells, each holding one identical 15px stroke icon. */
 .constellation-action {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 22px;
-    height: 22px;
+    width: 28px;
+    height: 28px;
     padding: 0;
-    border: 0;
+    border: 1px solid transparent;
     border-radius: 9999px;
-    font-size: 11px;
-    font-weight: 900;
-    line-height: 1;
-    color: #cbd5e1;
     background: transparent;
-    transition: background-color 0.15s ease, color 0.15s ease;
+    line-height: 0;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
-.constellation-action:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
-.constellation-action.is-danger:hover { background: rgba(244, 63, 94, 0.22); color: #fda4af; }
+.constellation-action svg { display: block; width: 15px; height: 15px; }
+.constellation-action.is-add {
+    color: #34d399;
+    background: rgba(52, 211, 153, 0.14);
+    border-color: rgba(52, 211, 153, 0.35);
+}
+.constellation-action.is-add:hover {
+    color: #6ee7b7;
+    background: rgba(52, 211, 153, 0.26);
+    border-color: rgba(52, 211, 153, 0.65);
+    box-shadow: 0 0 14px rgba(52, 211, 153, 0.35);
+}
+.constellation-action.is-edit {
+    color: #fbbf24;
+    background: rgba(251, 191, 36, 0.14);
+    border-color: rgba(251, 191, 36, 0.35);
+}
+.constellation-action.is-edit:hover {
+    color: #fcd34d;
+    background: rgba(251, 191, 36, 0.26);
+    border-color: rgba(251, 191, 36, 0.65);
+    box-shadow: 0 0 14px rgba(251, 191, 36, 0.35);
+}
+.constellation-action.is-danger {
+    color: #f87171;
+    background: rgba(248, 113, 113, 0.14);
+    border-color: rgba(248, 113, 113, 0.35);
+}
+.constellation-action.is-danger:hover {
+    color: #fca5a5;
+    background: rgba(248, 113, 113, 0.26);
+    border-color: rgba(248, 113, 113, 0.65);
+    box-shadow: 0 0 14px rgba(248, 113, 113, 0.35);
+}
 .constellation-action:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
 @media (hover: none) {
     .constellation-node-actions { opacity: 1; pointer-events: auto; transform: translateX(-50%); }
@@ -1334,6 +1392,22 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     outline: 2px solid rgba(252, 211, 77, 0.45);
     outline-offset: 6px;
     box-shadow: 0 0 34px rgba(245, 158, 11, 0.32), 0 16px 32px -20px rgba(0, 0, 0, 0.92);
+}
+
+/* Highway hover preview — the line's destination node lights up ------------ */
+.constellation-node.is-highway-target::after {
+    content: '';
+    position: absolute;
+    inset: -9px;
+    border-radius: 50%;
+    border: 2px solid rgba(252, 211, 77, 0.8);
+    box-shadow: 0 0 24px rgba(252, 211, 77, 0.38), inset 0 0 14px rgba(252, 211, 77, 0.16);
+    pointer-events: none;
+    animation: constellationHighwayPing 0.9s ease-in-out infinite;
+}
+@keyframes constellationHighwayPing {
+    0%, 100% { opacity: 0.55; transform: scale(0.99); }
+    50% { opacity: 1; transform: scale(1.02); }
 }
 
 
@@ -1740,7 +1814,8 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     border: 1px solid rgba(148, 163, 184, 0.2);
     box-shadow: 0 34px 80px -46px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(255, 255, 255, 0.03);
     backdrop-filter: blur(18px) saturate(1.05);
-    pointer-events: auto;
+    /* Closed panels are invisible AND inert — zero dead zones over the canvas. */
+    pointer-events: none;
     overflow: hidden;
     user-select: text;
     -webkit-user-select: text;
@@ -1749,7 +1824,7 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 }
 .constellation-focus-panel.is-left { left: 16px; transform: translateX(-16px); }
 .constellation-focus-panel.is-right { right: 16px; transform: translateX(16px); }
-.constellation-focus.is-open .constellation-focus-panel { opacity: 1; transform: translateX(0); }
+.constellation-focus.is-open .constellation-focus-panel { opacity: 1; transform: translateX(0); pointer-events: auto; }
 
 .constellation-focus-bar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .constellation-focus-bar.is-end { justify-content: flex-end; margin-bottom: -4px; }
@@ -1767,7 +1842,6 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     -webkit-box-orient: vertical;
     overflow: hidden;
 }
-.constellation-focus-lineage { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .constellation-focus-rule {
     margin: 0;
     padding: 0.62rem 0.8rem;
@@ -1927,23 +2001,6 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
 .constellation-stage-pill.stage-3 { color: var(--accent-primary); border-color: var(--accent-primary); background: var(--accent-glow); }
 .constellation-stage-pill.stage-4 { color: #fcd34d; border-color: rgba(252, 211, 77, 0.6); background: rgba(252, 211, 77, 0.12); }
 
-.constellation-lineage-chip {
-    max-width: 12rem;
-    padding: 0.2rem 0.55rem;
-    border-radius: 9999px;
-    font-size: 10px;
-    font-weight: 800;
-    color: #cbd5e1;
-    background: rgba(15, 23, 42, 0.9);
-    border: 1px solid rgba(100, 116, 139, 0.45);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease;
-}
-.constellation-lineage-chip:hover { color: #fff; border-color: var(--accent-primary); background: rgba(245, 158, 11, 0.08); }
-.constellation-lineage-chip:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
-
 @media (max-width: 640px) {
     .constellation-drawer { width: 94vw; max-height: 88vh; border-radius: 22px; }
     .constellation-drawer-body { padding: 20px 18px 24px; }
@@ -1968,12 +2025,6 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     color: #f8fafc;
     white-space: pre-wrap;
     word-break: break-word;
-}
-.constellation-lineage-more {
-    font-size: 10px;
-    font-weight: 900;
-    color: #64748b;
-    padding: 0 0.15rem;
 }
 
 
@@ -2302,6 +2353,8 @@ input:checked + .forge-toggle-track .forge-toggle-thumb {
     .constellation-nebula,
     .constellation-node.is-reparent-source::after,
     .constellation-node.is-reparent-target::after,
+    .constellation-edge.is-highway,
+    .constellation-node.is-highway-target::after,
     .constellation-root-target,
     .constellation-tether-line {
         animation: none !important;
