@@ -17,6 +17,7 @@ let _cachedFocus = 25;
 let _cachedShort = 5;
 let _cachedLong = 15;
 let _cachedShowMonthlyCodex = false;
+let _cachedEnableConstellation = false;
 
 try {
     const _sf = localStorage.getItem('aureum_pomo_focus');
@@ -27,6 +28,8 @@ try {
     if (_sl) _cachedLong = parseInt(_sl) || 15;
     const _scodex = localStorage.getItem('aureum_show_monthly_codex_v2');
     if (_scodex !== null) _cachedShowMonthlyCodex = _scodex === 'true';
+    const _sconstellation = localStorage.getItem('aureum_enable_constellation_v1');
+    if (_sconstellation !== null) _cachedEnableConstellation = _sconstellation === 'true';
 } catch (e) {}
 
 let activeChronicleFilter = 'all';
@@ -54,6 +57,7 @@ let userSettings = {
     particleIntensity: 15,
     audioMuted: false,
     showMonthlyCodex: _cachedShowMonthlyCodex,
+    enableConstellation: _cachedEnableConstellation,
     vaultedMonths: {},
     unlockedBadges: [],
     completedPomoHistory: [],

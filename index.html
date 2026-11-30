@@ -150,6 +150,7 @@
                 <button onclick="switchTab('crucible')" id="nav-crucible" class="tab-btn active px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap"><span class="text-lg">⚗️</span> <span>Crucible</span></button>
                 <button onclick="switchTab('sanctuary')" id="nav-sanctuary" class="tab-btn px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap"><span class="text-lg">🌿</span> <span>Sanctuary</span></button>
                 <button onclick="switchTab('chronicles')" id="nav-chronicles" class="tab-btn px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap"><span class="text-lg">📜</span> <span>Chronicles</span></button>
+                <button onclick="switchTab('constellation')" id="nav-constellation" data-constellation-nav="true" class="tab-btn px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap hidden"><span class="text-lg" aria-hidden="true">✦</span> <span>Constellation</span></button>
                 <button onclick="switchTab('horizon')" id="nav-horizon" class="tab-btn px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap"><span class="text-lg" aria-hidden="true">🌅</span> <span>Horizon</span></button>
                 <button onclick="switchTab('relics')" id="nav-relics" class="tab-btn px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap"><span class="text-lg">🏺</span> <span>Relics</span></button>
                 <button onclick="switchTab('forge')" id="nav-forge" class="tab-btn px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap"><span class="text-lg">⚙️</span> <span>Forge</span></button>
@@ -610,6 +611,75 @@
                 </div>
             </div>
 
+            <!-- VIEW: CONSTELLATION — OPT-IN BREAKTHROUGH SKILL MAP -->
+            <div id="view-constellation" class="hidden space-y-4">
+                <!-- HEADER + ENCOURAGING PROGRESS STRIP -->
+                <div class="card constellation-hero p-4 sm:p-5 rounded-2xl">
+                    <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                        <div class="min-w-0 space-y-1">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <h2 class="text-xl font-black text-slate-100">Constellation</h2>
+                                <span class="text-[10px] font-mono font-extrabold px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">✦ Breakthrough Skill Map</span>
+                            </div>
+                            <p class="text-xs text-slate-400 max-w-xl leading-relaxed">Map the rules that made skills click. Every Keystone starts as a single Spark.</p>
+                        </div>
+                        <div class="flex flex-col sm:items-end gap-2 shrink-0">
+                            <div id="constellation-progress-text" class="constellation-progress-text" aria-live="polite"></div>
+                            <button type="button" id="constellation-create-root-btn" onclick="constellationOpenCreateRoot()" class="theme-accent-btn px-3.5 py-2 rounded-xl text-xs font-black whitespace-nowrap">+ New Breakthrough</button>
+                        </div>
+                    </div>
+                    <div id="constellation-quick-jumps" class="constellation-quick-jumps hidden flex flex-wrap items-center gap-1.5" aria-label="Pinned drilling breakthroughs"></div>
+                </div>
+
+                <!-- DOMAIN SWITCHER + SEARCH/FILTER TOOLBAR -->
+                <div class="card p-3 sm:p-3.5 rounded-2xl space-y-3">
+                    <div class="flex flex-wrap items-center gap-2 relative">
+                        <div id="constellation-domain-pills" class="flex flex-wrap items-center gap-1.5 min-w-0"></div>
+                        <button type="button" id="constellation-add-domain-btn" onclick="constellationAddDomain()" class="constellation-add-domain">+ Add Domain</button>
+                        <div id="constellation-domain-menu" class="constellation-domain-menu hidden">
+                            <button type="button" onclick="constellationRenameDomain()">✎ Rename domain</button>
+                            <button type="button" onclick="constellationRequestDeleteDomain()">🗑 Delete domain</button>
+                        </div>
+                        <span class="flex-1"></span>
+                        <span id="constellation-save-status" class="text-[10px] font-mono font-bold text-emerald-400" aria-live="polite">Saved ✓</span>
+                    </div>
+                    <div class="flex flex-col sm:flex-row sm:items-center gap-2 pt-2.5 border-t border-slate-800/80">
+                        <label for="constellation-search" class="sr-only">Filter breakthroughs</label>
+                        <input id="constellation-search" type="search" oninput="constellationSetSearch(this.value)" placeholder="Filter breakthroughs, rules, traps…" autocomplete="off" class="w-full sm:flex-1 bg-slate-900/80 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500">
+                        <div id="constellation-stage-filters" class="flex items-center gap-1 p-1 rounded-xl bg-slate-950/70 border border-slate-800 shrink-0" role="group" aria-label="Filter by mastery stage">
+                            <button type="button" data-stage="all" onclick="constellationSetStageFilter('all')" class="constellation-filter-pill is-active" aria-pressed="true">All</button>
+                            <button type="button" data-stage="drilling" onclick="constellationSetStageFilter('drilling')" class="constellation-filter-pill" aria-pressed="false">Drilling</button>
+                            <button type="button" data-stage="keystones" onclick="constellationSetStageFilter('keystones')" class="constellation-filter-pill" aria-pressed="false">Keystones</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- AUTO-TIERED CANVAS -->
+                <div id="constellation-canvas-shell" class="card rounded-2xl relative overflow-hidden">
+                    <div id="constellation-viewport" class="constellation-viewport" aria-label="Constellation canvas. Drag to pan, scroll to zoom.">
+                        <div id="constellation-stage" class="constellation-stage">
+                            <svg id="constellation-edges" class="constellation-edges" aria-hidden="true" focusable="false"></svg>
+                            <div id="constellation-nodes" class="constellation-nodes"></div>
+                        </div>
+                        <div id="constellation-empty" class="constellation-empty hidden flex items-center justify-center">
+                            <div class="constellation-empty-inner">
+                                <span class="constellation-empty-star" aria-hidden="true">✦</span>
+                                <h3 id="constellation-empty-title" class="text-base font-black text-slate-100">Every Keystone starts as a single Spark.</h3>
+                                <p id="constellation-empty-copy" class="text-xs text-slate-400 leading-relaxed">Capture your first breakthrough.</p>
+                                <button type="button" id="constellation-empty-btn" onclick="constellationOpenCreateRoot()" class="theme-accent-btn px-4 py-2 rounded-xl text-xs font-black">+ Create First Breakthrough</button>
+                            </div>
+                        </div>
+                        <div id="constellation-hud" class="constellation-hud hidden flex items-center gap-1" aria-label="Canvas zoom controls">
+                            <button type="button" onclick="constellationZoomStep(-1)" aria-label="Zoom out">−</button>
+                            <button type="button" id="constellation-zoom-label" onclick="constellationResetZoom()" title="Reset to 100%" aria-label="Reset zoom to 100 percent">100%</button>
+                            <button type="button" onclick="constellationZoomStep(1)" aria-label="Zoom in">+</button>
+                            <span class="constellation-hud-divider" aria-hidden="true"></span>
+                            <button type="button" onclick="constellationFitAll(true)" title="Fit all breakthroughs on screen">Fit All</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <!-- TAB: HORIZON — ANALYTICS & FORECASTING -->
             <div id="view-horizon" class="hidden space-y-6">
                 <!-- SCOPE HEADER -->
@@ -875,6 +945,27 @@
                         </div>
                     </div>
 
+                    <div id="forge-modules-card" class="card p-5 rounded-2xl border border-slate-800">
+                        <div class="flex items-center justify-between gap-2 mb-3 pb-2.5 border-b border-slate-800">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <h2 class="text-base font-black text-slate-100">Modules / Experimental</h2>
+                                <span class="text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 uppercase tracking-wider">✦ Opt-in</span>
+                            </div>
+                        </div>
+                        <div class="flex items-center justify-between gap-4">
+                            <div class="space-y-0.5 min-w-0">
+                                <label for="setting-enable-constellation" class="block text-xs font-black uppercase tracking-wider text-amber-300 cursor-pointer">Constellation (Breakthrough Skill Map)</label>
+                                <p class="text-[11px] text-slate-400 leading-snug">Track skill breakthroughs, field notes, and mastery stages in a visual node map.</p>
+                            </div>
+                            <label class="inline-flex items-center cursor-pointer select-none shrink-0" for="setting-enable-constellation">
+                                <input type="checkbox" id="setting-enable-constellation" onchange="handleToggleConstellation(this.checked)" class="sr-only">
+                                <span class="forge-toggle-track">
+                                    <span class="forge-toggle-thumb"></span>
+                                </span>
+                            </label>
+                        </div>
+                    </div>
+
                     <div id="goals-targets-card" class="card p-6 rounded-2xl border transition-all">
                         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-800">
                             <div class="flex items-center gap-2">
@@ -1016,6 +1107,44 @@
         <div id="hud-info-popup-body" class="space-y-3"></div>
     </div>
 
+    <!-- CONSTELLATION — FIELD NOTE DRAWER -->
+    <div id="constellation-drawer-backdrop" class="constellation-drawer-backdrop" onclick="closeConstellationDrawer()" aria-hidden="true"></div>
+    <aside id="constellation-drawer" class="constellation-drawer" role="dialog" aria-modal="true" aria-label="Breakthrough field notes" aria-hidden="true">
+        <div id="constellation-drawer-body" class="constellation-drawer-body custom-scroll"></div>
+    </aside>
+
+    <!-- CONSTELLATION — PROOF IMAGE PREVIEW -->
+    <div id="constellation-image-modal" role="dialog" aria-modal="true" aria-label="Milestone proof preview" aria-hidden="true" onclick="if(event.target===this) closeConstellationImage(event)" class="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-[130] hidden flex items-center justify-center p-4">
+        <div class="max-w-4xl w-full space-y-2">
+            <div class="flex justify-end">
+                <button type="button" onclick="closeConstellationImage(event)" class="text-slate-300 hover:text-white text-sm font-black px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700">✕ Close</button>
+            </div>
+            <img id="constellation-image-full" alt="Milestone proof screenshot" class="w-full max-h-[80vh] object-contain rounded-xl border border-slate-700 bg-slate-900">
+        </div>
+    </div>
+
+    <!-- CONSTELLATION — PROMPT MODAL -->
+    <div id="constellation-prompt-modal" role="dialog" aria-modal="true" aria-labelledby="constellation-prompt-title" aria-hidden="true" onclick="if(event.target===this) constellationCancelPrompt()" class="fixed inset-0 bg-slate-950/85 backdrop-blur-sm z-[120] hidden flex items-center justify-center p-4">
+        <form onsubmit="constellationSubmitPrompt(event)" class="card p-5 rounded-2xl max-w-md w-full space-y-3">
+            <h3 id="constellation-prompt-title" class="text-base font-black text-slate-100">Name it</h3>
+            <label id="constellation-prompt-label" for="constellation-prompt-input" class="block text-[11px] uppercase tracking-wider font-bold text-slate-400">Domain name</label>
+            <input id="constellation-prompt-input" type="text" maxlength="64" autocomplete="off" class="w-full bg-slate-900/80 border border-slate-700 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-amber-500">
+            <div class="flex justify-end gap-2 pt-1">
+                <button type="button" onclick="constellationCancelPrompt()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-300">Cancel</button>
+                <button type="submit" class="theme-accent-btn px-4 py-2 rounded-xl text-xs font-black">Save</button>
+            </div>
+        </form>
+    </div>
+
+    <!-- CONSTELLATION — CONFIRM MODAL (two safe delete paths) -->
+    <div id="constellation-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="constellation-confirm-title" aria-hidden="true" onclick="if(event.target===this) constellationResolveConfirm(-1)" class="fixed inset-0 bg-slate-950/85 backdrop-blur-sm z-[120] hidden flex items-center justify-center p-4">
+        <div class="card p-5 rounded-2xl max-w-md w-full space-y-3">
+            <h3 id="constellation-confirm-title" class="text-base font-black text-slate-100">Are you sure?</h3>
+            <p id="constellation-confirm-body" class="text-xs text-slate-400 leading-relaxed"></p>
+            <div id="constellation-confirm-actions" class="space-y-2"></div>
+        </div>
+    </div>
+
     <!-- APPLICATION MODULES -->
     <script src="js/config.js"></script>
     <script src="js/state.js"></script>
@@ -1035,6 +1164,7 @@
     <script src="js/quickLog.js"></script>
     <script src="js/receipt.js"></script>
     <script src="js/settings.js"></script>
+    <script src="js/constellation.js"></script>
     <script src="js/app.js"></script>
 </body>
 </html>

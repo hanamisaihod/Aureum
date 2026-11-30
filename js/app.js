@@ -20,6 +20,7 @@ auth.onAuthStateChanged(async u=>{
         updatePresenceTimestamp();
     }else{
         if(typeof restoreDefaultDocumentTitle==='function')restoreDefaultDocumentTitle();
+        if(typeof constellationTeardown==='function')constellationTeardown(false);
         if(modal)modal.classList.remove('hidden');
         if(app)app.classList.add('hidden');
     }
@@ -225,6 +226,8 @@ function switchActiveUser(target){
     viewedUser=target;
     if(typeof resetHorizonUserSelection==='function')resetHorizonUserSelection();
     initRealtimeSettingsListener();updateUserSwitcherUI();attachPomoSpectatorListener();loadUserData();
+    // Constellation is user-scoped: always drop the previous user's listeners.
+    if(typeof constellationHandleUserSwitch==='function')constellationHandleUserSwitch();
 }
 
 function updateUserSwitcherUI(){
@@ -248,17 +251,29 @@ function updateUserSwitcherUI(){
 
 function switchTab(t){
     if(t==='hourglass')t='crucible';
+    // Constellation is opt-in: a stale hash/route can never reveal the view.
+    if(t==='constellation'&&typeof constellationIsEnabled==='function'&&!constellationIsEnabled()){
+        t='chronicles';
+        try{ if(window.location.hash==='#constellation')history.replaceState(null,'','#chronicles'); }catch(e){}
+    }
     if(t!=='forge'){
         goalsTargetsLocked=true;
         goalsUnlockConfirmPending=false;
     }
-    const tabKeys=['crucible','sanctuary','chronicles','horizon','relics','forge'];
+    const tabKeys=['crucible','sanctuary','chronicles','constellation','horizon','relics','forge'];
     tabKeys.forEach(x=>{
         // Panels follow the historical `tab-*` id, with Horizon mounted as `view-horizon`.
         const panel=$(`tab-${x}`)||$(`view-${x}`);
         if(panel)panel.classList.add('hidden');
         const nav=$(`nav-${x}`);
-        if(nav)nav.className=x===t?"tab-btn active px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap":"tab-btn px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap";
+        if(nav){
+            const navClass=x===t
+                ? "tab-btn active px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap"
+                : "tab-btn px-3.5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-3 w-full justify-start whitespace-nowrap";
+            // Never let the router un-hide an opt-in nav item that Forge has off.
+            const hideConstellation=(x==='constellation'&&typeof constellationIsEnabled==='function'&&!constellationIsEnabled());
+            nav.className=hideConstellation?`${navClass} hidden`:navClass;
+        }
     });
     const activePanel=$(`tab-${t}`)||$(`view-${t}`);
     if(activePanel)activePanel.classList.remove('hidden');
@@ -270,6 +285,7 @@ function switchTab(t){
         renderHorizonView();
         if(typeof resizeHorizonCharts==='function')resizeHorizonCharts();
     }
+    if(t==='constellation'&&typeof renderConstellationView==='function')renderConstellationView();
     if(t==='crucible')attachPomoSpectatorListener();
 }
 

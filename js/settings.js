@@ -371,6 +371,9 @@ function updateSettingsUI(){
     $('setting-particle-intensity').value=particle;$('label-particle-val').innerText=`${particle}%`;
     const codexCheckbox=$('setting-show-monthly-codex');
     if(codexCheckbox)codexCheckbox.checked=Boolean(userSettings.showMonthlyCodex===true);
+    const constellationToggle=$('setting-enable-constellation');
+    if(constellationToggle)constellationToggle.checked=Boolean(userSettings.enableConstellation===true);
+    if(typeof constellationHandleSettingsChange==='function')constellationHandleSettingsChange();
     if(typeof renderMonthlyPerformanceCodex==='function')renderMonthlyPerformanceCodex();
     applyGoalsTargetsLockUI();
     updateUnloggedFocusDisplay();
@@ -403,6 +406,11 @@ async function saveAllForgeSettings(e){
     if(codexCheckbox){
         userSettings.showMonthlyCodex=Boolean(codexCheckbox.checked);
         try{localStorage.setItem('aureum_show_monthly_codex_v2',String(userSettings.showMonthlyCodex))}catch(err){}
+    }
+    const constellationToggle=$('setting-enable-constellation');
+    if(constellationToggle){
+        userSettings.enableConstellation=Boolean(constellationToggle.checked);
+        try{localStorage.setItem('aureum_enable_constellation_v1',String(userSettings.enableConstellation))}catch(err){}
     }
     userSettings.audioMuted=Boolean(audioMuted);
 
