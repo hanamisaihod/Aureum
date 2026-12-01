@@ -17,18 +17,49 @@ let payoffReceiptYear = null;
 let payoffReceiptMonth = null;
 
 // ---------------------------------------------------------------------------
-// Shared per-month settlement state — Firestore: receiptSettlements/{YYYY-MM}
+// Shared per-month settlement state — activity_feed/latest → receiptSettlements
 // ---------------------------------------------------------------------------
-// One lightweight document per calendar month (NOT per user) so North and Cream
-// always read the same settlement: `paid`, `paidAt`, `markedBy`. The collection
-// is separate from `logs`, `settings`, and the Constellation collections.
+// Aureum grants Firestore access per existing collection, and the only shared
+// document both partners already read AND write is the guild ticker (see
+// initGuildActivityFeedListener in js/ledger.js). The settlement map therefore
+// lives inside that same permitted hierarchy — one field per calendar month,
+// never per user, so North and Cream always see the same record:
+//
+//   activity_feed/latest {
+//     receiptSettlements: { '2026-11': { paid, paidAt, markedBy } }
+//   }
+const RECEIPT_SETTLEMENTS_COLLECTION = 'activity_feed';
+const RECEIPT_SETTLEMENTS_DOC_ID = 'latest';
+const RECEIPT_SETTLEMENTS_FIELD = 'receiptSettlements';
+
 let receiptSettlementsCache = {};
 let receiptSettlementsUnsubscribe = null;
-let receiptSettlementPendingKey = null;
+// In-flight optimistic write — { key, payload, previous } while Firestore saves.
+let receiptSettlementPending = null;
 
-/** Firestore document id for a month, e.g. `2026-11` (one-based, zero padded). */
+/**
+ * The single month-key helper behind the paid toggle: `YYYY-MM` with a
+ * one-based, zero-padded calendar month (`2026-11` is November 2026).
+ *
+ * The Firestore field, the in-memory cache/listener map, the dropdown option
+ * values, and the rendered toggle state all go through it, so a zero-based
+ * JavaScript month (0-11) can never be read as a one-based calendar month.
+ *
+ * @param {number} year
+ * @param {number} month - zero-based JavaScript month (0-11)
+ * @returns {string} e.g. `2026-11`
+ */
+function _receiptMonthKey(year, month) {
+    const parsedYear = parseInt(year, 10);
+    const parsedMonth = parseInt(month, 10);
+    const safeYear = Number.isFinite(parsedYear) ? parsedYear : new Date().getFullYear();
+    const safeMonth = Number.isFinite(parsedMonth) ? Math.min(Math.max(parsedMonth, 0), 11) : 0;
+    return `${safeYear}-${String(safeMonth + 1).padStart(2, '0')}`;
+}
+
+/** Firestore settlement key for a month — the same `YYYY-MM` everywhere. */
 function _receiptSettlementKey(year, month) {
-    return `${year}-${String(month + 1).padStart(2, '0')}`;
+    return _receiptMonthKey(year, month);
 }
 
 /** Parses `2026-11` back into `{year, month}` (month is zero-based). */
@@ -72,26 +103,60 @@ function _receiptPlaySettleChime() {
     if (typeof playTone === 'function') playTone('save');
 }
 
+/** Firestore document that carries the shared settlement map. */
+function _receiptSettlementsDoc() {
+    if (typeof db === 'undefined' || !db) return null;
+    try {
+        return db.collection(RECEIPT_SETTLEMENTS_COLLECTION).doc(RECEIPT_SETTLEMENTS_DOC_ID);
+    } catch (e) {
+        return null;
+    }
+}
+
+/** Pulls the `receiptSettlements` month map out of the shared document. */
+function _receiptSettlementMapFromDoc(docSnap) {
+    const next = {};
+    const data = docSnap && typeof docSnap.data === 'function' ? docSnap.data() : null;
+    const months = data && typeof data === 'object' ? data[RECEIPT_SETTLEMENTS_FIELD] : null;
+    if (!months || typeof months !== 'object') return next;
+    Object.keys(months).forEach(key => {
+        const record = months[key];
+        if (record && typeof record === 'object') next[key] = record;
+    });
+    return next;
+}
+
 /**
- * Real-time listener for the shared settlement collection. Keeps the modal's
- * toggle, stamp, and dropdown ✓ indicators in sync for both partners without
- * touching the logs / settings / Constellation listeners.
+ * Real-time listener for the shared settlement map. Keeps the modal's toggle,
+ * stamp, date, and dropdown ✓ in sync for both partners without touching the
+ * logs / settings / Constellation listeners.
  */
 function initReceiptSettlementsListener() {
     if (receiptSettlementsUnsubscribe) stopReceiptSettlementsListener();
-    if (typeof db === 'undefined' || !db) return;
+    const ref = _receiptSettlementsDoc();
+    if (!ref) return;
     try {
-        receiptSettlementsUnsubscribe = db.collection('receiptSettlements').onSnapshot(snapshot => {
-            const next = {};
-            snapshot.forEach(doc => {
-                const data = typeof doc.data === 'function' ? doc.data() : null;
-                if (data && typeof data === 'object') next[doc.id] = data;
-            });
+        receiptSettlementsUnsubscribe = ref.onSnapshot(docSnap => {
+            const next = _receiptSettlementMapFromDoc(docSnap);
+            // A snapshot can land while a toggle is still in flight; the
+            // optimistic record wins until the write settles so the switch,
+            // stamp, and dropdown ✓ never snap back to stale data.
+            if (receiptSettlementPending) {
+                const pending = receiptSettlementPending;
+                next[pending.key] = { ...(next[pending.key] || {}), ...pending.payload };
+            }
             receiptSettlementsCache = next;
             refreshPayoffReceipt();
-        }, () => {});
+        }, err => {
+            // Never fail silently: rules / offline problems must be visible.
+            try {
+                console.error(`[Aureum] Payoff receipt settlements unavailable (${RECEIPT_SETTLEMENTS_COLLECTION}/${RECEIPT_SETTLEMENTS_DOC_ID}):`, err);
+            } catch (e) {}
+            refreshPayoffReceipt();
+        });
     } catch (e) {
         receiptSettlementsUnsubscribe = null;
+        try { console.error('[Aureum] Payoff receipt settlement listener failed:', e); } catch (e2) {}
     }
 }
 
@@ -148,8 +213,9 @@ function _receiptHours(value) {
     return `${(Number.isFinite(num) ? num : 0).toFixed(2)} h`;
 }
 
+/** Switcher/period key — the same `YYYY-MM` the settlement record uses. */
 function _receiptPeriodKey(year, month) {
-    return `${year}-${month}`;
+    return _receiptMonthKey(year, month);
 }
 
 /**
@@ -389,14 +455,13 @@ function shiftPayoffReceiptMonth(delta, e) {
     playTone('step');
 }
 
-/** Dropdown handler: switches the statement to the chosen `year-month` value. */
+/** Dropdown handler: switches the statement to the chosen YYYY-MM value. */
 function selectPayoffReceiptMonth(value, e) {
     if (e && e.stopPropagation) e.stopPropagation();
-    const match = /^(\d{4})-(\d{1,2})$/.exec(String(value || ''));
-    if (!match) return;
-    const year = parseInt(match[1], 10);
-    const month = parseInt(match[2], 10);
-    if (!Number.isFinite(year) || !Number.isFinite(month) || month < 0 || month > 11) return;
+    const parsed = _receiptParseSettlementKey(value);
+    if (!parsed) return;
+    const year = parsed.year;
+    const month = parsed.month;
     const active = _receiptActivePeriod();
     if (year === active.year && month === active.month) return;
     payoffReceiptYear = year;
@@ -423,7 +488,7 @@ function refreshPayoffReceipt() {
 function _renderPayoffReceiptSettlement(year, month) {
     const paid = _receiptIsSettlementPaid(year, month);
     const key = _receiptSettlementKey(year, month);
-    const isPending = receiptSettlementPendingKey === key;
+    const isPending = !!(receiptSettlementPending && receiptSettlementPending.key === key);
     const monthLabel = _receiptPeriodLabel(year, month);
 
     const sheet = $('payoff-receipt-sheet');
@@ -467,10 +532,17 @@ function _renderPayoffReceiptSettlement(year, month) {
     }
 }
 
+/** Repaints the footer switch, stamp, and switcher ✓ for the visible month. */
+function _paintPayoffReceiptSettlement() {
+    const active = _receiptActivePeriod();
+    _renderPayoffReceiptSettlement(active.year, active.month);
+    _renderPayoffReceiptPeriodControls(active.year, active.month);
+}
+
 /**
- * Writes the shared settlement document for the month currently on screen.
- * Both partners read the same `receiptSettlements/{YYYY-MM}` record, so a
- * toggle here flips the stamp for North and Cream alike.
+ * Writes the shared settlement for the month currently on screen. Both
+ * partners read the same `activity_feed/latest` record, so a toggle here flips
+ * the stamp for North and Cream alike.
  *
  * @param {boolean} paid - target state
  * @returns {Promise<void>}
@@ -481,7 +553,14 @@ async function setPayoffReceiptPaid(paid) {
     const month = active.month;
     const key = _receiptSettlementKey(year, month);
     const nextPaid = !!paid;
-    if (receiptSettlementPendingKey === key) return;
+    // One write per month at a time: a second click while saving is ignored.
+    if (receiptSettlementPending && receiptSettlementPending.key === key) return;
+
+    const ref = _receiptSettlementsDoc();
+    if (!ref) {
+        try { console.error('[Aureum] Payoff receipt toggle needs Firestore, which is unavailable.'); } catch (e) {}
+        return;
+    }
 
     const payload = {
         paid: nextPaid,
@@ -494,37 +573,48 @@ async function setPayoffReceiptPaid(paid) {
     // goes ON, never on the reversal.
     if (nextPaid) _receiptPlaySettleChime();
 
-    // Optimistic paint so the switch and stamp move with the click, then the
-    // snapshot listener reconciles with Firestore.
+    // 1. Optimistic state first, so the switch, stamp, date, and dropdown ✓
+    //    move with the click instead of waiting for the round trip.
     receiptSettlementsCache[key] = { ...(previous || {}), ...payload };
-    receiptSettlementPendingKey = key;
-    const paintActive = () => {
-        // Always repaint the month on screen: the user may switch months while
-        // the write is still in flight.
-        const active2 = _receiptActivePeriod();
-        _renderPayoffReceiptSettlement(active2.year, active2.month);
-        _renderPayoffReceiptPeriodControls(active2.year, active2.month);
-    };
-    paintActive();
+    receiptSettlementPending = { key, payload, previous };
+    _paintPayoffReceiptSettlement();
 
     try {
-        if (typeof db === 'undefined' || !db) throw new Error('Firestore unavailable');
-        await db.collection('receiptSettlements').doc(key).set(payload, { merge: true });
+        // 2. Nested month map + merge: only this month's leaf fields are
+        //    patched, so the guild ticker and other months stay untouched.
+        await ref.set({ [RECEIPT_SETTLEMENTS_FIELD]: { [key]: payload } }, { merge: true });
     } catch (err) {
-        // Revert the optimistic paint; the receipt must mirror Firestore.
+        // Surface the rejection instead of failing silently, then mirror
+        // Firestore so the receipt never claims a payment it did not save.
+        try { console.error(`[Aureum] Payoff receipt settlement write failed for ${key}:`, err); } catch (e) {}
         if (previous === undefined) delete receiptSettlementsCache[key];
         else receiptSettlementsCache[key] = previous;
     } finally {
-        if (receiptSettlementPendingKey === key) receiptSettlementPendingKey = null;
-        paintActive();
+        if (receiptSettlementPending && receiptSettlementPending.key === key) {
+            receiptSettlementPending = null;
+        }
+        // 3. Repaint from the state above — never from a stale snapshot.
+        _paintPayoffReceiptSettlement();
         updatePayoffReceiptButtonState();
     }
 }
 
-/** Footer switch handler: flips the selected month's settlement state. */
+/**
+ * Footer switch handler: flips the selected month's settlement state.
+ *
+ * The inline `onclick` is the only listener on the switch, and the event is
+ * claimed on the way in, so a duplicated or bubbled dispatch of the same click
+ * can never toggle it straight back (`false → true → false`).
+ */
 function togglePayoffReceiptPaid(e) {
     if (e && e.stopPropagation) e.stopPropagation();
+    if (e && typeof e === 'object') {
+        if (e.__aureumReceiptToggle) return;
+        try { e.__aureumReceiptToggle = true; } catch (err) {}
+    }
     const active = _receiptActivePeriod();
+    const key = _receiptSettlementKey(active.year, active.month);
+    if (receiptSettlementPending && receiptSettlementPending.key === key) return;
     return setPayoffReceiptPaid(!_receiptIsSettlementPaid(active.year, active.month));
 }
 

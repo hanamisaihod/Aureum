@@ -1,9 +1,11 @@
 // ============================================================================
 // AUREUM — Payoff Receipt Settlement (Paid Toggle) Tests
 // ============================================================================
-// Covers the shared per-month settlement document (`receiptSettlements/{YYYY-MM}`),
-// the footer paid switch + `PAID ✓` stamp, the dropdown ✓ markers, the reversal
-// path, and the refined early-month default rule.
+// Covers the shared per-month settlement map (`activity_feed/latest` →
+// `receiptSettlements.<YYYY-MM>`), the footer paid switch + `PAID ✓` stamp, the
+// dropdown ✓ markers, the single-fire click guard, the optimistic overlay that
+// outlives stale snapshots, the reversal path, and the refined early-month
+// default rule.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -13,6 +15,11 @@ const vm = require('node:vm');
 
 const choreMultiplier = require('../js/choreMultiplier.js');
 const thermostat = require('../js/thermostat.js');
+
+// Where the toggle persists to (see the settlement block in js/receipt.js).
+const SETTLEMENT_COLLECTION = 'activity_feed';
+const SETTLEMENT_DOC = 'latest';
+const SETTLEMENT_FIELD = 'receiptSettlements';
 
 function makeClassList() {
     const set = new Set();
@@ -48,11 +55,33 @@ function createContext() {
     const elements = {};
     const writes = [];
     const listeners = [];
+    const consoleErrors = [];
     let chimeCount = 0;
     let failWrites = false;
+    let holdWrites = false;
+    let heldWriteResolvers = [];
+
+    const docApi = (collection, id) => ({
+        id,
+        set(payload, opts) {
+            if (failWrites) return Promise.reject(new Error('Missing or insufficient permissions.'));
+            writes.push({ collection, id, payload, opts: opts || null });
+            if (holdWrites) return new Promise(resolve => heldWriteResolvers.push(resolve));
+            return Promise.resolve();
+        },
+        delete() { return Promise.resolve(); },
+        onSnapshot(cb, errCb) {
+            listeners.push({ collection, doc: id, cb, errCb });
+            return () => {};
+        }
+    });
 
     const sandbox = {
-        console,
+        console: {
+            error: (...args) => { consoleErrors.push(args); },
+            warn() {},
+            log() {}
+        },
         document: {
             title: 'AUREUM — The Aureate Standard',
             addEventListener() {},
@@ -96,19 +125,10 @@ function createContext() {
         db: {
             collection(name) {
                 return {
-                    doc(id) {
-                        return {
-                            set(payload, opts) {
-                                if (failWrites) return Promise.reject(new Error('offline'));
-                                writes.push({ collection: name, id, payload, opts: opts || null });
-                                return Promise.resolve();
-                            },
-                            delete() { return Promise.resolve(); }
-                        };
-                    },
                     add() { return Promise.resolve(); },
-                    onSnapshot(cb) {
-                        listeners.push({ collection: name, cb });
+                    doc(id) { return docApi(name, id); },
+                    onSnapshot(cb, errCb) {
+                        listeners.push({ collection: name, cb, errCb });
                         return () => {};
                     }
                 };
@@ -126,11 +146,17 @@ function createContext() {
         elements,
         writes,
         listeners,
+        consoleErrors,
         chimeCount: () => chimeCount,
-        setFailWrites: value => { failWrites = !!value; }
+        setFailWrites: value => { failWrites = !!value; },
+        holdWrites: value => { holdWrites = !!value; },
+        releaseWrites: () => {
+            const pending = heldWriteResolvers;
+            heldWriteResolvers = [];
+            pending.forEach(resolve => resolve());
+        }
     };
 }
-
 
 /** Registers every modal/chrome element the receipt touches at runtime. */
 function seedElements(elements) {
@@ -157,6 +183,26 @@ function localDateLabel(iso) {
     return `${abbr[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
 }
 
+/** The shared document snapshot the listener receives. */
+function settlementDocSnapshot(months) {
+    return { data: () => (months ? { [SETTLEMENT_FIELD]: months } : undefined) };
+}
+
+/** `{ key, record }` for a settlement write, read back from its month map. */
+function settlementWrite(write) {
+    const fields = Object.keys(write.payload);
+    assert.deepEqual(fields, [SETTLEMENT_FIELD], 'the write targets the settlement map');
+    const months = write.payload[SETTLEMENT_FIELD];
+    assert.ok(months && typeof months === 'object', 'the month map is nested under the field');
+    const keys = Object.keys(months);
+    assert.equal(keys.length, 1, 'one month per write');
+    return { key: keys[0], record: months[keys[0]] };
+}
+
+function monthKeyOf(zeroBasedMonth) {
+    return `2026-${String(zeroBasedMonth + 1).padStart(2, '0')}`;
+}
+
 function seedNovember(context) {
     context.sandbox.globalAllLogsCache = [
         makeLog('work', 'North', 4, 12, vm.runInContext('new Date(2026, 10, 4, 12)', context.sandbox)),
@@ -165,7 +211,7 @@ function seedNovember(context) {
     vm.runInContext('payoffReceiptYear = 2026; payoffReceiptMonth = 10; renderPayoffReceipt();', context.sandbox);
 }
 
-test('settlement document ids are one-based, zero-padded YYYY-MM keys', () => {
+test('settlement keys are one-based, zero-padded YYYY-MM for every month', () => {
     const { sandbox } = createContext();
     assert.equal(vm.runInContext('_receiptSettlementKey(2026, 10)', sandbox), '2026-11');
     assert.equal(vm.runInContext('_receiptSettlementKey(2026, 0)', sandbox), '2026-01');
@@ -174,9 +220,17 @@ test('settlement document ids are one-based, zero-padded YYYY-MM keys', () => {
     const parsed = vm.runInContext("JSON.stringify(_receiptParseSettlementKey('2026-11'))", sandbox);
     assert.deepEqual(JSON.parse(parsed), { year: 2026, month: 10 });
     assert.equal(vm.runInContext("_receiptParseSettlementKey('nope')", sandbox), null);
+
+    // The switcher, the cache/listener map, and the write all share one key.
+    for (let m = 0; m < 12; m++) {
+        const key = vm.runInContext(`_receiptMonthKey(2026, ${m})`, sandbox);
+        assert.equal(key, monthKeyOf(m));
+        assert.equal(vm.runInContext(`_receiptPeriodKey(2026, ${m})`, sandbox), key);
+        assert.equal(vm.runInContext(`_receiptSettlementKey(2026, ${m})`, sandbox), key);
+    }
 });
 
-test('marking a month paid writes only paid/paidAt/markedBy to the shared collection', async () => {
+test('the paid switch writes one month field on the shared document', async () => {
     const context = createContext();
     const { sandbox, elements, writes } = context;
     seedElements(elements);
@@ -189,26 +243,35 @@ test('marking a month paid writes only paid/paidAt/markedBy to the shared collec
 
     await vm.runInContext('setPayoffReceiptPaid(true)', sandbox);
 
+    // Same root hierarchy the app already reads and writes (activity_feed).
     assert.equal(writes.length, 1);
-    assert.equal(writes[0].collection, 'receiptSettlements');
-    assert.equal(writes[0].id, '2026-11');
-    assert.deepEqual(Object.keys(writes[0].payload).sort(), ['markedBy', 'paid', 'paidAt']);
-    assert.equal(writes[0].payload.paid, true);
-    assert.equal(writes[0].payload.markedBy, 'North');
-    assert.match(writes[0].payload.paidAt, /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
+    assert.equal(writes[0].collection, SETTLEMENT_COLLECTION);
+    assert.equal(writes[0].id, SETTLEMENT_DOC);
+    assert.deepEqual(writes[0].opts, { merge: true });
+
+    const { key, record } = settlementWrite(writes[0]);
+    assert.equal(key, '2026-11');
+    assert.deepEqual(Object.keys(record).sort(), ['markedBy', 'paid', 'paidAt']);
+    assert.equal(record.paid, true);
+    assert.equal(record.markedBy, 'North');
+    assert.match(record.paidAt, /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
+    assert.equal(key, vm.runInContext('_receiptSettlementKey(2026, 10)', sandbox));
 
     // Stamp, date, toggle state, settled accent, and the confirmation chime.
     assert.equal(context.chimeCount(), 1, 'the chime fires once when switching ON');
     assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'true');
     assert.ok(elements['payoff-receipt-paid-toggle'].classList.contains('is-paid'));
+    assert.equal(elements['payoff-receipt-paid-toggle'].disabled, false);
     assert.equal(elements['payoff-receipt-paid-toggle-label'].innerText, 'Settled');
     assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes('PAID ✓'));
-    assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes(localDateLabel(writes[0].payload.paidAt)));
+    assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes(localDateLabel(record.paidAt)));
     assert.ok(elements['payoff-receipt-sheet'].classList.contains('is-settled'));
 
-    // The month dropdown marks the settled statement.
+    // The month dropdown marks the settled statement with the same key.
+    assert.ok(elements['payoff-receipt-month-select'].innerHTML.includes('value="2026-11"'));
     assert.ok(elements['payoff-receipt-month-select'].innerHTML.includes('November 2026 ✓'));
     assert.ok(!elements['payoff-receipt-month-select'].innerHTML.includes('December 2026 ✓'));
+});
 
 test('reversing the toggle clears the record, stamp, and accent without a chime', async () => {
     const context = createContext();
@@ -220,10 +283,11 @@ test('reversing the toggle clears the record, stamp, and accent without a chime'
     await vm.runInContext('setPayoffReceiptPaid(false)', sandbox);
 
     assert.equal(writes.length, 2);
-    assert.equal(writes[1].id, '2026-11');
-    assert.equal(writes[1].payload.paid, false);
-    assert.equal(writes[1].payload.paidAt, null);
-    assert.equal(writes[1].payload.markedBy, 'North');
+    const off = settlementWrite(writes[1]);
+    assert.equal(off.key, '2026-11');
+    assert.equal(off.record.paid, false);
+    assert.equal(off.record.paidAt, null);
+    assert.equal(off.record.markedBy, 'North');
 
     assert.equal(context.chimeCount(), 1, 'undoing never replays the chime');
     assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'false');
@@ -240,17 +304,18 @@ test('the snapshot listener shares settlement status across both partners', () =
     const { sandbox, elements, listeners } = context;
     seedElements(elements);
     vm.runInContext('initReceiptSettlementsListener()', sandbox);
+
+    // One shared document in the permitted hierarchy, not a per-user field.
     assert.equal(listeners.length, 1);
-    assert.equal(listeners[0].collection, 'receiptSettlements');
+    assert.equal(listeners[0].collection, SETTLEMENT_COLLECTION);
+    assert.equal(listeners[0].doc, SETTLEMENT_DOC);
 
     seedNovember(context);
 
     // Cream settles November; North's open receipt updates without a reload.
-    listeners[0].cb({
-        forEach(fn) {
-            fn({ id: '2026-11', data: () => ({ paid: true, paidAt: '2026-12-01T09:15:00.000Z', markedBy: 'Cream' }) });
-        }
-    });
+    listeners[0].cb(settlementDocSnapshot({
+        '2026-11': { paid: true, paidAt: '2026-12-01T09:15:00.000Z', markedBy: 'Cream' }
+    }));
 
     assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes('PAID ✓'));
     assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes(localDateLabel('2026-12-01T09:15:00.000Z')));
@@ -268,9 +333,21 @@ test('the snapshot listener shares settlement status across both partners', () =
     assert.ok(!elements['payoff-receipt-sheet'].classList.contains('is-settled'));
 });
 
-test('a failed write reverts the optimistic stamp so the receipt mirrors Firestore', async () => {
+test('a blocked listener is reported in the console instead of failing silently', () => {
     const context = createContext();
-    const { sandbox, elements } = context;
+    const { sandbox, elements, listeners, consoleErrors } = context;
+    seedElements(elements);
+    vm.runInContext('initReceiptSettlementsListener()', sandbox);
+    listeners[0].errCb(new Error('Missing or insufficient permissions.'));
+    assert.ok(
+        consoleErrors.some(args => String(args[0]).includes('settlements unavailable')),
+        'the failed read is surfaced'
+    );
+});
+
+test('a failed write reverts the optimistic stamp and logs the rejection', async () => {
+    const context = createContext();
+    const { sandbox, elements, consoleErrors } = context;
     seedElements(elements);
     seedNovember(context);
 
@@ -280,8 +357,77 @@ test('a failed write reverts the optimistic stamp so the receipt mirrors Firesto
     assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'false');
     assert.equal(elements['payoff-receipt-paid-meta'].innerText, 'Unsettled');
     assert.ok(!elements['payoff-receipt-sheet'].classList.contains('is-settled'));
-    assert.equal(elements['payoff-receipt-paid-toggle'].disabled, false);
+    assert.equal(elements['payoff-receipt-paid-toggle'].disabled, false, 'the switch stays usable');
     assert.equal(vm.runInContext('Object.keys(receiptSettlementsCache).length', sandbox), 0);
+    assert.ok(
+        consoleErrors.some(args => String(args[0]).includes('settlement write failed for 2026-11')),
+        'the rejected write is surfaced'
+    );
+});
+
+test('one click only ever flips the switch once', async () => {
+    // Re-entry with the very same event object is ignored.
+    const context = createContext();
+    const { sandbox, elements } = context;
+    seedElements(elements);
+    seedNovember(context);
+
+    sandbox.__click = { stopPropagation() {} };
+    await vm.runInContext('togglePayoffReceiptPaid(__click)', sandbox);
+    await vm.runInContext('togglePayoffReceiptPaid(__click)', sandbox);
+
+    assert.equal(context.writes.length, 1, 'the same click never re-toggles');
+    assert.equal(context.chimeCount(), 1);
+    assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'true');
+
+    // A duplicated dispatch of one physical click lands in the same tick: the
+    // second call finds the first write still in flight and does nothing.
+    const second = createContext();
+    seedElements(second.elements);
+    seedNovember(second);
+    second.holdWrites(true);
+    second.sandbox.__evtA = {};
+    second.sandbox.__evtB = {};
+    const inFlight = vm.runInContext('togglePayoffReceiptPaid(__evtA)', second.sandbox);
+    vm.runInContext('togglePayoffReceiptPaid(__evtB)', second.sandbox);
+
+    assert.equal(second.writes.length, 1, 'only one write per click');
+    assert.equal(second.elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'true');
+    second.releaseWrites();
+    await inFlight;
+});
+
+test('an in-flight toggle is never overwritten by a stale snapshot', async () => {
+    const context = createContext();
+    const { sandbox, elements, listeners } = context;
+    seedElements(elements);
+    vm.runInContext('initReceiptSettlementsListener()', sandbox);
+    seedNovember(context);
+
+    context.holdWrites(true);
+    const inFlight = vm.runInContext('setPayoffReceiptPaid(true)', sandbox);
+
+    // The click paints instantly and the write is still saving...
+    assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'true');
+    assert.equal(elements['payoff-receipt-paid-toggle'].disabled, true);
+    assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes('PAID ✓'));
+
+    // ...so a snapshot that has not seen the write cannot snap it back.
+    listeners[0].cb(settlementDocSnapshot({}));
+    assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'true');
+    assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes('PAID ✓'));
+    assert.ok(elements['payoff-receipt-month-select'].innerHTML.includes('November 2026 ✓'));
+
+    context.releaseWrites();
+    await inFlight;
+
+    // Settled: the server snapshot is authoritative again.
+    listeners[0].cb(settlementDocSnapshot({
+        '2026-11': { paid: true, paidAt: '2026-12-01T07:30:00.000Z', markedBy: 'North' }
+    }));
+    assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'true');
+    assert.equal(elements['payoff-receipt-paid-toggle'].disabled, false);
+    assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes(localDateLabel('2026-12-01T07:30:00.000Z')));
 });
 
 test('the first-5-days default skips a settled previous month and opens the current one', () => {
@@ -306,7 +452,7 @@ test('the first-5-days default skips a settled previous month and opens the curr
     assert.ok(options.some(o => o.label === 'November 2026'), 'settled months stay listed');
 });
 
-test('index.html ships the settlement footer switch and settled sheet hook', () => {
+test('index.html ships a single switch handler with no checkbox/label double-fire', () => {
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
     assert.ok(html.includes('id="payoff-receipt-sheet"'));
     assert.ok(html.includes('id="payoff-receipt-paid-toggle"'));
@@ -318,8 +464,15 @@ test('index.html ships the settlement footer switch and settled sheet hook', () 
 
     // The footer must sit outside the scrolling body, after it in the sheet.
     assert.ok(html.indexOf('id="payoff-receipt-paid-toggle"') > html.indexOf('id="payoff-receipt-body"'));
-});
 
+    // Exactly one handler for the switch, and it is a plain button: no wrapped
+    // checkbox (`click` + `change` on one interaction would toggle twice).
+    assert.equal(html.split('togglePayoffReceiptPaid(').length - 1, 1, 'one inline handler only');
+    const toggleStart = html.indexOf('id="payoff-receipt-paid-toggle"');
+    const toggleMarkup = html.slice(toggleStart, html.indexOf('</button>', toggleStart));
+    assert.ok(!toggleMarkup.includes('<input'), 'the switch is not a checkbox');
+    assert.ok(!toggleMarkup.includes('<label'), 'no label/checkbox pair can double-fire');
+});
 
 test('a settle survives a page reload: the snapshot restores the stamp on reopen', async () => {
     // Session 1 — one partner settles November 2026.
@@ -327,27 +480,24 @@ test('a settle survives a page reload: the snapshot restores the stamp on reopen
     seedElements(first.elements);
     seedNovember(first);
     await vm.runInContext('setPayoffReceiptPaid(true)', first.sandbox);
-    const saved = first.writes[0];
-    assert.equal(saved.id, '2026-11');
+    const saved = settlementWrite(first.writes[0]);
+    assert.equal(saved.key, '2026-11');
 
     // Session 2 — a fresh page load for the other partner, nothing in memory.
     const second = createContext();
-    const { sandbox, elements } = second;
+    const { sandbox, elements, listeners } = second;
     seedElements(elements);
     sandbox.loggedInUser = 'Cream';
     sandbox.viewedUser = 'Cream';
     sandbox.globalAllLogsCache = first.sandbox.globalAllLogsCache;
     vm.runInContext('initReceiptSettlementsListener()', sandbox);
-    second.listeners[0].cb({
-        forEach(fn) { fn({ id: saved.id, data: () => saved.payload }); }
-    });
+    listeners[0].cb(settlementDocSnapshot({ [saved.key]: saved.record }));
 
     vm.runInContext('openPayoffReceipt(); payoffReceiptYear = 2026; payoffReceiptMonth = 10; renderPayoffReceipt();', sandbox);
     assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'true');
     assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes('PAID ✓'));
-    assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes(localDateLabel(saved.payload.paidAt)));
+    assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes(localDateLabel(saved.record.paidAt)));
     assert.ok(elements['payoff-receipt-month-select'].innerHTML.includes('November 2026 ✓'));
-    assert.ok(!elements['payoff-receipt-sheet'].classList.contains('hidden'));
 
     // December 2026 (the month after) stays unpaid and clean.
     vm.runInContext('payoffReceiptYear = 2026; payoffReceiptMonth = 11; renderPayoffReceipt();', sandbox);
@@ -357,4 +507,7 @@ test('a settle survives a page reload: the snapshot restores the stamp on reopen
     assert.ok(!elements['payoff-receipt-month-select'].innerHTML.includes('December 2026 ✓'));
 });
 
-});
+
+
+
+

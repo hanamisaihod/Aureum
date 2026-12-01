@@ -116,7 +116,7 @@ function makeLog(type, user, hours, points, date) {
 }
 
 function monthKey(date) {
-    return `${date.getFullYear()}-${date.getMonth()}`;
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 }
 
 
@@ -197,6 +197,7 @@ test('the default stays on the current month when it has logs or the month befor
     sandbox.globalAllLogsCache = [];
     const emptyHistory = vm.runInContext('resolvePayoffReceiptDefaultPeriod(new Date(2026, 11, 1, 9))', sandbox);
     assert.equal(emptyHistory.month, 11, 'no previous-month logs means no backtracking');
+});
 
 test('the modal switches months, renders any selected month, and resets on close', () => {
     const { sandbox, elements } = createContext();
@@ -221,7 +222,7 @@ test('the modal switches months, renders any selected month, and resets on close
 
     vm.runInContext('openPayoffReceipt()', sandbox);
     const expectedDefault = vm.runInContext('resolvePayoffReceiptDefaultPeriod()', sandbox);
-    const expectedKey = `${expectedDefault.year}-${expectedDefault.month}`;
+    const expectedKey = `${expectedDefault.year}-${String(expectedDefault.month + 1).padStart(2, '0')}`;
 
     const select = elements['payoff-receipt-month-select'];
     assert.equal(select.value, expectedKey, 'dropdown shows the default period');
@@ -300,6 +301,4 @@ test('index.html keeps the always-visible trigger and the in-modal month switche
     const openTag = html.slice(openTagStart, marker);
     assert.ok(!/\bhidden\b/.test(openTag), 'the trigger button is never pre-hidden');
     assert.ok(!/\bdisabled\b/.test(openTag), 'the trigger button is never pre-disabled');
-});
-
 });
