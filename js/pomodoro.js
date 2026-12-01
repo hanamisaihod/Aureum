@@ -361,11 +361,44 @@ function toggleMyPomoTimer(){
 function resetMyPomoTimer(){if(loggedInUser===viewedUser){clearInterval(myPomoInterval);myPomoIsRunning=false;myPomoEndTime=null;myPomoRound=1;setMyPomoMode('focus');restoreDefaultDocumentTitle()}}
 function handleClockClick(){if(loggedInUser===viewedUser)toggleMyPomoTimer()}
 
+// Recovery rides the shared AureumStore settings listener: initDuoHUDListeners()
+// and initRealtimeSettingsListener() already watch settings/{loggedInUser}, so
+// reading through the store costs 0 extra documents. The standalone `.get()`
+// this replaces was the last raw document read left in the app.
+const POMO_RECOVERY_WAIT_MS=3000;
+
+/**
+ * Resolves the active user's settings document from the shared store.
+ * `{data,exists}` on the first snapshot, `null` when the store is unavailable
+ * or never answers (offline / listener error) so boot can never hang.
+ * @returns {Promise<{data:Object,exists:boolean}|null>}
+ */
+function readMySettingsFromAureumStore(){
+    return new Promise(resolve=>{
+        if(!loggedInUser||typeof AureumStore==='undefined'||!AureumStore||typeof AureumStore.onSettings!=='function'){
+            resolve(null);return;
+        }
+        // Already warm (duplicate onAuthStateChanged fire / user switch): no wait.
+        const cached=AureumStore.settings?.data?.[loggedInUser];
+        if(cached){resolve({data:cached,exists:true});return;}
+        let settled=false,unsubscribe=null,timer=null;
+        const finish=snapshot=>{
+            if(settled)return;
+            settled=true;
+            if(timer){try{clearTimeout(timer)}catch(e){}timer=null;}
+            if(typeof unsubscribe==='function'){try{unsubscribe()}catch(e){}}
+            resolve(snapshot);
+        };
+        unsubscribe=AureumStore.onSettings(loggedInUser,'pomodoro:recovery',(data,exists)=>finish({data:data||{},exists:!!exists}));
+        if(typeof setTimeout==='function')timer=setTimeout(()=>finish(null),POMO_RECOVERY_WAIT_MS);
+    });
+}
+
 async function initAndRecoverMyPomoState(){
     try{
-        const docSnap=await db.collection('settings').doc(loggedInUser).get();
-        if(docSnap.exists){
-            const data=docSnap.data();
+        const snapshot=await readMySettingsFromAureumStore();
+        if(snapshot&&snapshot.exists){
+            const data=snapshot.data||{};
             userSettings={...userSettings,...data};
             try{
                 if(userSettings.pomoFocus)localStorage.setItem('aureum_pomo_focus',userSettings.pomoFocus);

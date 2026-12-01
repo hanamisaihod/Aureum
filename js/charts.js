@@ -8,6 +8,30 @@ let workChartMode = 'bar';
 let sanctuaryChartSubmode = 'bar';
 let workChartUnit = 'money';
 
+/**
+ * Releases any Chart.js instance already bound to a canvas before a new one is
+ * created on it. Chart.js refuses to reuse a canvas ("Canvas is already in
+ * use"), so a duplicate `onAuthStateChanged` fire used to throw and leave the
+ * analytics tabs blank. Both the tracked instance and any stray one registered
+ * on the canvas are destroyed.
+ */
+function destroyChartInstance(key, canvasEl) {
+    const released = [];
+    const candidates = [charts ? charts[key] : null];
+    try {
+        if (canvasEl && typeof Chart !== 'undefined' && Chart && typeof Chart.getChart === 'function') {
+            candidates.push(Chart.getChart(canvasEl));
+        }
+    } catch (e) {}
+    candidates.forEach(instance => {
+        if (!instance || released.indexOf(instance) !== -1) return;
+        released.push(instance);
+        if (typeof instance.destroy !== 'function') return;
+        try { instance.destroy(); } catch (e) {}
+    });
+    if (charts) charts[key] = null;
+}
+
 function initCharts() {
     const opts = {
         responsive: true,
@@ -18,7 +42,13 @@ function initCharts() {
         },
         plugins: { legend: { display: false } }
     };
-    charts['work'] = new Chart($('workChart').getContext('2d'), {
+    const workCanvas = $('workChart');
+    const sanctuaryCanvas = $('sanctuaryChart');
+    // Idempotent: re-initialising releases the previous instances first.
+    destroyChartInstance('work', workCanvas);
+    destroyChartInstance('sanctuary', sanctuaryCanvas);
+    if (!workCanvas || !sanctuaryCanvas) return;
+    charts['work'] = new Chart(workCanvas.getContext('2d'), {
         type: 'bar',
         data: { labels: [], datasets: [{ data: [], backgroundColor: '#10b981', borderColor: '#10b981', borderRadius: 4 }] },
         options: {
@@ -34,7 +64,7 @@ function initCharts() {
             }
         }
     });
-    charts['sanctuary'] = new Chart($('sanctuaryChart').getContext('2d'), {
+    charts['sanctuary'] = new Chart(sanctuaryCanvas.getContext('2d'), {
         type: 'bar',
         data: {
             labels: [],

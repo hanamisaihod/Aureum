@@ -1,6 +1,6 @@
 {
   "name": "aureum",
-  "version": "2.1.1",
+  "version": "2.1.3",
   "description": "AUREUM — The Aureate Standard. Duo productivity, focus timer, sanctuary tracker, and a 6-state habit thermostat (incl. neutral warming-up placeholder) web application.",
   "private": true,
   "scripts": {

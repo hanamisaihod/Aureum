@@ -735,6 +735,9 @@ const constellationState = {
     stageFilter: 'all',
     listeners: [],
     subscribed: false,
+    // Monotonic token: a pending `aureumFirestoreReady()` wait that loses the
+    // race to a teardown / re-init must never attach its listeners.
+    subscribeToken: 0,
     localOnly: false,
     // One-time local → Firestore hand-off bookkeeping (per user + session).
     pendingLocal: null,
@@ -997,6 +1000,8 @@ function constellationTeardownListeners() {
         try { if (typeof unsubscribe === 'function') unsubscribe(); } catch (e) {}
     });
     constellationState.listeners = [];
+    // Invalidates any subscribe that is still waiting on Firestore readiness.
+    constellationState.subscribeToken += 1;
     constellationState.saveTimers.forEach(timer => clearTimeout(timer));
     constellationState.saveTimers.clear();
 }
@@ -1150,7 +1155,7 @@ function _constellationFirestoreReady() {
     return typeof db !== 'undefined' && db && typeof db.collection === 'function';
 }
 
-function _constellationSubscribe() {
+async function _constellationSubscribe() {
     if (!_constellationFirestoreReady()) {
         constellationState.localOnly = true;
         return;
@@ -1162,6 +1167,18 @@ function _constellationSubscribe() {
         return;
     }
     const user = constellationState.user;
+    // Claim this subscription; a teardown or a newer subscribe invalidates it.
+    const token = constellationState.subscribeToken += 1;
+    // Firestore's persistent IndexedDB cache has to be live before a query
+    // listener is attached, otherwise the attach throws "already been started"
+    // and the collections are silently re-queried. Same ordering as AureumStore.
+    if (typeof aureumFirestoreReady === 'function') {
+        try { await aureumFirestoreReady(); } catch (e) {}
+    }
+    // The wait can straddle a user switch, a Forge toggle-off or a full
+    // teardown — never attach listeners into a dead scope.
+    if (token !== constellationState.subscribeToken) return;
+    if (constellationState.user !== user || !constellationState.subscribed || !constellationIsEnabled()) return;
     try {
         const domainUnsub = db.collection('skillDomains').where('user', '==', user).onSnapshot(snapshot => {
             if (constellationState.user !== user) return;

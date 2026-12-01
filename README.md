@@ -88,7 +88,7 @@ match /activity_feed/{docId} {
 
 A denied write never fails silently: the switch reverts, a **"Settlement not saved"** toast appears, and the console logs `[Aureum] Payoff receipt settlement write failed for YYYY-MM: …`. A saved toggle also stays in its `is-saving` state until a snapshot actually carries the write (10 s safety net), so a late or stale snapshot cannot flip the switch back.
 
-Local assets are cache-busted with `?v=` in `index.html` (currently `2.1.1`); bump it together with `package.json` whenever a JS/CSS fix ships.
+Local assets are cache-busted with `?v=` in `index.html` (currently `2.1.3`); bump it together with `package.json` whenever a JS/CSS fix ships.
 
 ## Testing
 
