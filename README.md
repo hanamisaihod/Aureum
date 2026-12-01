@@ -9,6 +9,7 @@ Aureum/
 ├── index.html          # Main application shell (modals, sidebar HUD, 6 workspace tabs)
 ├── package.json        # Project metadata and local dev server script
 ├── README.md           # Project documentation
+├── firestore.rules     # Cloud Firestore security rules — source of truth for database access
 ├── assets/
 │   └── favicon.svg     # Aureum vector emblem icon
 ├── css/
@@ -77,18 +78,35 @@ activity_feed/latest {
 }
 ```
 
-The write is `set({ receiptSettlements: { [YYYY-MM]: record } }, { merge: true })`, so the guild ticker's `reactions` map and every other month stay untouched. The rule for that document must therefore allow the `receiptSettlements` key — a blanket rule is enough:
-
-```
-match /activity_feed/{docId} {
-  allow read:  if request.auth != null;
-  allow write: if request.auth != null;
-}
-```
+The write is `set({ receiptSettlements: { [YYYY-MM]: record } }, { merge: true })`, so the guild ticker's `reactions` map and every other month stay untouched. The document therefore needs blanket `read`/`write` access for both partners, which the deployed rules already grant — see `match /activity_feed/{docId}` in [`firestore.rules`](firestore.rules).
 
 A denied write never fails silently: the switch reverts, a **"Settlement not saved"** toast appears, and the console logs `[Aureum] Payoff receipt settlement write failed for YYYY-MM: …`. A saved toggle also stays in its `is-saving` state until a snapshot actually carries the write (10 s safety net), so a late or stale snapshot cannot flip the switch back.
 
-Local assets are cache-busted with `?v=` in `index.html` (currently `2.1.3`); bump it together with `package.json` whenever a JS/CSS fix ships.
+The settlement map is streamed through `AureumStore.onActivityFeed(...)` in `js/firestore.js`, the same single listener that feeds the guild ticker — no module opens its own `activity_feed` subscription.
+
+Local assets are cache-busted with `?v=` in `index.html` (currently `2.1.4`); bump it together with `package.json` whenever a JS/CSS fix ships.
+
+## Firestore Security Rules
+
+[`firestore.rules`](firestore.rules) is the **source of truth** for the database rules — deploy from that file, and edit it there rather than in the Firebase console so the repository and the deployed ruleset never drift.
+
+```text
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAllowedUser() {
+      return request.auth != null
+        && (request.auth.uid == 'ioxjbBLDH0NDLDWVoYCjq8p3PYU2'
+          || request.auth.uid == 'GS4Y81xQ5MfKxt4HJelHPF6NC5s1');
+    }
+    ...
+  }
+}
+```
+
+- `isAllowedUser()` requires a signed-in session whose UID is one of the two provisioned partner accounts.
+- `read, write` is granted through that helper on exactly five paths: `logs/{logId}`, `settings/{userId}`, `activity_feed/{docId}`, `skillDomains/{domainId}`, and `skillNodes/{nodeId}`. Every other path is denied by default.
+- Anything new the app needs (a new collection, or a shared field such as `receiptSettlements`) must be reflected in that file before it will persist.
 
 ## Testing
 

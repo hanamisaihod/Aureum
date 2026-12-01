@@ -298,8 +298,23 @@ test('no feature module opens its own logs query any more', () => {
         'the Pomodoro spectator must ride the shared settings listener');
 
     const receiptSource = fs.readFileSync(path.join(ROOT, 'js', 'receipt.js'), 'utf8');
-    assert.equal((receiptSource.match(/onSnapshot/g) || []).length, 1,
-        'receipt.js may only keep its standalone fallback listener');
+    assert.equal((receiptSource.match(/\.onSnapshot\s*\(/g) || []).length, 0,
+        'receipt.js must ride the shared activity_feed listener, never open its own');
+
+    const ledgerSource = fs.readFileSync(path.join(ROOT, 'js', 'ledger.js'), 'utf8');
+    assert.equal((ledgerSource.match(/\.onSnapshot\s*\(/g) || []).length, 0,
+        'ledger.js must ride the shared activity_feed listener, never open its own');
+
+    // Nothing but js/firestore.js may stream activity_feed: one raw listener in a
+    // feature module would double the ticker/receipt reads and could race them.
+    ['js/app.js', 'js/ledger.js', 'js/receipt.js', 'js/pomodoro.js', 'js/constellation.js',
+        'js/settings.js', 'js/journal.js', 'js/charts.js', 'js/quickLog.js'].forEach(file => {
+        const source = fs.readFileSync(path.join(ROOT, file), 'utf8');
+        assert.ok(
+            !/collection\(\s*['"]activity_feed['"]\s*\)\s*\.doc\([^)]*\)\s*\.onSnapshot/.test(source),
+            `${file} must route activity_feed through AureumStore only`
+        );
+    });
 });
 
 test('index.html loads the store before every module that consumes it', () => {

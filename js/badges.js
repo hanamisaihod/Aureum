@@ -21,7 +21,7 @@ function showToast({title,subtitle,icon,tier='gold',duration=3800,originEvt}){
     setTimeout(()=>{toast.classList.add('toast-hiding');setTimeout(()=>toast.remove(),500)},duration);
 }
 
-function evaluateBadges(logs,pRoundsList=[],targetUser=viewedUser){
+async function evaluateBadges(logs,pRoundsList=[],targetUser=viewedUser){
     if(!logs)return;
     if(loggedInUser!==viewedUser){renderBadgeGrid(new Set(spectatorSettings?.unlockedBadges||[]));return}
     userSettings.unlockedBadges=userSettings.unlockedBadges||[];
@@ -61,6 +61,8 @@ function evaluateBadges(logs,pRoundsList=[],targetUser=viewedUser){
     pRoundsList.forEach(p=>{if(!p.wasPaused){cleanStreak++;if(cleanStreak>=4)unlock('pomo_zen')}else{cleanStreak=0}});
     if(newlyUnlocked.length>0){
         userSettings.unlockedBadges=Array.from(unlockedSet);renderBadgeGrid(unlockedSet);
-        try{db.collection('settings').doc(loggedInUser).set({unlockedBadges:userSettings.unlockedBadges},{merge:true})}catch(e){}
+        // Awaited so a rejected write (rules / offline) is caught here instead
+        // of leaking an unhandled rejection into the console.
+        try{await db.collection('settings').doc(loggedInUser).set({unlockedBadges:userSettings.unlockedBadges},{merge:true})}catch(e){}
     }else{renderBadgeGrid(unlockedSet)}
 }

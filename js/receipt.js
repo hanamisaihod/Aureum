@@ -158,12 +158,6 @@ function _receiptSettlementMapFromData(data) {
     return next;
 }
 
-/** Pulls the `receiptSettlements` month map out of a raw document snapshot. */
-function _receiptSettlementMapFromDoc(docSnap) {
-    const data = docSnap && typeof docSnap.data === 'function' ? docSnap.data() : null;
-    return _receiptSettlementMapFromData(data);
-}
-
 /**
  * Real-time listener for the shared settlement map. Keeps the modal's toggle,
  * stamp, date, and dropdown ✓ in sync for both partners without touching the
@@ -171,34 +165,23 @@ function _receiptSettlementMapFromDoc(docSnap) {
  */
 function initReceiptSettlementsListener() {
     if (receiptSettlementsUnsubscribe) stopReceiptSettlementsListener();
-    const ref = _receiptSettlementsDoc();
-    if (!ref) return;
 
-    // Shared store path: the guild ticker already listens to this exact
-    // document, so the receipts ride that listener (one read, not two).
-    if (typeof AureumStore !== 'undefined' && AureumStore) {
-        receiptSettlementsUnsubscribe = AureumStore.onActivityFeed(
-            'receipt:settlements',
-            (data, exists) => {
-                _applyReceiptSettlementSnapshot(exists ? (data || {}) : {});
-            },
-            err => {
-                try {
-                    console.error(`[Aureum] Payoff receipt settlements unavailable (${RECEIPT_SETTLEMENTS_COLLECTION}/${RECEIPT_SETTLEMENTS_DOC_ID}):`, err);
-                } catch (e) {}
-                _clearReceiptSettlementPending();
-                _receiptSettlementToast('Settlements offline', 'Could not stream the paid status of the statements.');
-                refreshPayoffReceipt();
-            }
-        );
-        return;
-    }
+    // Shared store path — the ONLY subscription path. The guild ticker already
+    // listens to this exact document, so the receipts ride that listener (one
+    // read, not two) and a duplicate activity_feed stream can never be opened
+    // from here (see initGuildActivityFeedListener in js/ledger.js).
+    if (typeof AureumStore === 'undefined' || !AureumStore) return;
 
-    // Legacy single-document listener (kept for the standalone test harness).
-    try {
-        receiptSettlementsUnsubscribe = ref.onSnapshot(docSnap => {
-            _applyReceiptSettlementSnapshot(_receiptSettlementMapFromDoc(docSnap));
-        }, err => {
+    receiptSettlementsUnsubscribe = AureumStore.onActivityFeed(
+        'receipt:settlements',
+        (data, exists) => {
+            // The store hands over the whole document; the modal only ever wants
+            // the `receiptSettlements` month map inside it.
+            _applyReceiptSettlementSnapshot(
+                _receiptSettlementMapFromData(exists ? (data || {}) : null)
+            );
+        },
+        err => {
             // Never fail silently: rules / offline problems must be visible.
             try {
                 console.error(`[Aureum] Payoff receipt settlements unavailable (${RECEIPT_SETTLEMENTS_COLLECTION}/${RECEIPT_SETTLEMENTS_DOC_ID}):`, err);
@@ -207,11 +190,8 @@ function initReceiptSettlementsListener() {
             _clearReceiptSettlementPending();
             _receiptSettlementToast('Settlements offline', 'Could not stream the paid status of the statements.');
             refreshPayoffReceipt();
-        });
-    } catch (e) {
-        receiptSettlementsUnsubscribe = null;
-        try { console.error('[Aureum] Payoff receipt settlement listener failed:', e); } catch (e2) {}
-    }
+        }
+    );
 }
 
 /**

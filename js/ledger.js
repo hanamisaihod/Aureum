@@ -411,35 +411,21 @@ function initGuildActivityFeedListener() {
         activityFeedUnsubscribe = null;
     }
     // The receipt settlements live in this same document, so one shared
-    // listener serves both the ticker and the Payoff Receipt.
-    if (typeof AureumStore !== 'undefined' && AureumStore) {
-        activityFeedUnsubscribe = AureumStore.onActivityFeed('ledger:guild-feed', (data, exists) => {
-            _activityFeedLatestReactions = exists
-                ? _extractReactionsMapFromDocData(data || {})
-                : {};
-            _syncLiveReactionBadgesInDOM();
-            renderGuildActivityFeed();
-        }, () => {
-            _syncLiveReactionBadgesInDOM();
-            renderGuildActivityFeed();
-        });
-        return;
-    }
-    try {
-        activityFeedUnsubscribe = db.collection('activity_feed').doc('latest').onSnapshot(doc => {
-            if (doc.exists) {
-                const data = doc.data() || {};
-                _activityFeedLatestReactions = _extractReactionsMapFromDocData(data);
-            } else {
-                _activityFeedLatestReactions = {};
-            }
-            _syncLiveReactionBadgesInDOM();
-            renderGuildActivityFeed();
-        }, () => {
-            _syncLiveReactionBadgesInDOM();
-            renderGuildActivityFeed();
-        });
-    } catch (e) {}
+    // listener serves both the ticker and the Payoff Receipt. AureumStore is the
+    // ONLY subscription path: a raw listener here could open a second
+    // activity_feed stream and double the Firestore read budget (see the
+    // single-listener guarantees in tests/firestore-read-budget.test.js).
+    if (typeof AureumStore === 'undefined' || !AureumStore) return;
+    activityFeedUnsubscribe = AureumStore.onActivityFeed('ledger:guild-feed', (data, exists) => {
+        _activityFeedLatestReactions = exists
+            ? _extractReactionsMapFromDocData(data || {})
+            : {};
+        _syncLiveReactionBadgesInDOM();
+        renderGuildActivityFeed();
+    }, () => {
+        _syncLiveReactionBadgesInDOM();
+        renderGuildActivityFeed();
+    });
 }
 
 function formatTickerTimeAgo(dateObj) {

@@ -5,9 +5,16 @@
 auth.onAuthStateChanged(async u=>{
     const modal=$('login-modal'),app=$('app-content');
     if(u){
+        // Token refreshes re-fire this handler for the SAME account. Only the
+        // first sign-in or a real account change may reset the spectated seat,
+        // otherwise a background refresh would yank the operator out of
+        // spectator mode and back onto their own dashboard mid-session.
+        const previousUid=currentUserUid;
         currentUserUid=u.uid;if(modal)modal.classList.add('hidden');if(app)app.classList.remove('hidden');
         loggedInUser=(u.uid==="ioxjbBLDH0NDLDWVoYCjq8p3PYU2"||u.email?.toLowerCase().includes("cream"))?'Cream':'North';
-        viewedUser=loggedInUser;
+        const isFirstSignIn=!previousUid,isAccountChange=previousUid!==u.uid;
+        const hasValidSpectatorSeat=viewedUser==='North'||viewedUser==='Cream';
+        if(isFirstSignIn||isAccountChange||!hasValidSpectatorSeat)viewedUser=loggedInUser;
         userSettings.role=loggedInUser==='Cream'?'author':'illustrator';
         // Firestore's IndexedDB cache must be live before the first listener is
         // attached, otherwise the attach throws and the app silently re-queries.

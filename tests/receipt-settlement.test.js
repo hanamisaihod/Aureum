@@ -137,6 +137,31 @@ function createContext() {
         },
         firebase: { firestore: { FieldValue: { serverTimestamp: () => 'SERVER_TS' } } }
     };
+
+    // js/firestore.js is the ONLY module allowed to stream activity_feed, so the
+    // receipt registers as a consumer on the shared store (see
+    // initReceiptSettlementsListener). This double stands in for that store and
+    // adapts the raw document snapshots the tests emit into the `(data, exists)`
+    // pair AureumStore.onActivityFeed hands to its consumers.
+    sandbox.AureumStore = {
+        onActivityFeed(id, cb, errCb) {
+            const entry = {
+                id,
+                collection: SETTLEMENT_COLLECTION,
+                doc: SETTLEMENT_DOC,
+                cb(snapshot) {
+                    const data = snapshot && typeof snapshot.data === 'function' ? snapshot.data() : null;
+                    cb(data || null, !!data);
+                },
+                errCb
+            };
+            listeners.push(entry);
+            return () => {
+                const index = listeners.indexOf(entry);
+                if (index !== -1) listeners.splice(index, 1);
+            };
+        }
+    };
     sandbox.global = sandbox;
     vm.createContext(sandbox);
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'receipt.js'), 'utf8');
@@ -309,6 +334,7 @@ test('the snapshot listener shares settlement status across both partners', () =
 
     // One shared document in the permitted hierarchy, not a per-user field.
     assert.equal(listeners.length, 1);
+    assert.equal(listeners[0].id, 'receipt:settlements', 'the receipt rides AureumStore, not its own listener');
     assert.equal(listeners[0].collection, SETTLEMENT_COLLECTION);
     assert.equal(listeners[0].doc, SETTLEMENT_DOC);
 

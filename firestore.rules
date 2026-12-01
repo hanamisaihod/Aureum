@@ -1,0 +1,54 @@
+rules_version = '2';
+
+// ============================================================================
+// AUREUM — Cloud Firestore Security Rules (source of truth)
+// ============================================================================
+// Deployed rules. Access is granted to exactly two partner accounts, identified
+// by UID, and only to the collections the app actually reads or writes:
+//
+//   logs          — every work / chore / diary / workout entry (both partners)
+//   settings      — per-user preferences, avatar, Pomodoro state, relics
+//   activity_feed — shared guild ticker reactions + payoff receipt settlements
+//   skillDomains  — Constellation domain nodes
+//   skillNodes    — Constellation skill nodes inside those domains
+//
+// Keep this file in sync with the deployed ruleset: it is the single place the
+// database permissions are defined (see README.md → Firestore Security Rules).
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Both partners are pre-provisioned; no other account may touch the data.
+    function isAllowedUser() {
+      return request.auth != null
+        && (request.auth.uid == 'ioxjbBLDH0NDLDWVoYCjq8p3PYU2'
+          || request.auth.uid == 'GS4Y81xQ5MfKxt4HJelHPF6NC5s1');
+    }
+
+    // Log ledger — one document per logged entry.
+    match /logs/{logId} {
+      allow read, write: if isAllowedUser();
+    }
+
+    // Settings — one document per partner (also carries Constellation state).
+    match /settings/{userId} {
+      allow read, write: if isAllowedUser();
+    }
+
+    // Guild activity feed — activity_feed/latest holds the ticker reactions and
+    // the receiptSettlements month map the Payoff Receipt reads and writes.
+    match /activity_feed/{docId} {
+      allow read, write: if isAllowedUser();
+    }
+
+    // Constellation — domains and the skill nodes inside them.
+    match /skillDomains/{domainId} {
+      allow read, write: if isAllowedUser();
+    }
+
+    match /skillNodes/{nodeId} {
+      allow read, write: if isAllowedUser();
+    }
+  }
+}
