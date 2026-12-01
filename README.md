@@ -67,6 +67,29 @@ Because Aureum uses standard browser-native HTML, CSS, and JavaScript files with
 
 Every 10 hours of logged chores in the active calendar month unlocks a **+5%** retroactive bonus on the month's entire base work allowance, capped at **Tier 5 (+25% at 50h)**. Chore hours reset automatically on the 1st of each month. The multiplier is derived from logs on every realtime snapshot, so adding, deleting, or editing a chore log recalculates the tier and payout immediately.
 
+## Payoff Receipt Settlement (Firestore)
+
+The receipt's **Mark as Paid** switch stores one record per calendar month on the shared guild document both partners already read and write:
+
+```
+activity_feed/latest {
+  receiptSettlements: { '2026-11': { paid, paidAt, markedBy } }
+}
+```
+
+The write is `set({ receiptSettlements: { [YYYY-MM]: record } }, { merge: true })`, so the guild ticker's `reactions` map and every other month stay untouched. The rule for that document must therefore allow the `receiptSettlements` key — a blanket rule is enough:
+
+```
+match /activity_feed/{docId} {
+  allow read:  if request.auth != null;
+  allow write: if request.auth != null;
+}
+```
+
+A denied write never fails silently: the switch reverts, a **"Settlement not saved"** toast appears, and the console logs `[Aureum] Payoff receipt settlement write failed for YYYY-MM: …`. A saved toggle also stays in its `is-saving` state until a snapshot actually carries the write (10 s safety net), so a late or stale snapshot cannot flip the switch back.
+
+Local assets are cache-busted with `?v=` in `index.html` (currently `2.1.1`); bump it together with `package.json` whenever a JS/CSS fix ships.
+
 ## Testing
 
 Unit tests use the built-in Node test runner (Node 18+) and require no dependencies:

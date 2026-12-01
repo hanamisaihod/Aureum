@@ -31,11 +31,26 @@ let payoffReceiptMonth = null;
 const RECEIPT_SETTLEMENTS_COLLECTION = 'activity_feed';
 const RECEIPT_SETTLEMENTS_DOC_ID = 'latest';
 const RECEIPT_SETTLEMENTS_FIELD = 'receiptSettlements';
+// Safety net for the optimistic write: if the confirming snapshot never lands
+// (listener detached, tab suspended, offline queue), the switch is released
+// after this long instead of staying locked on "saving" forever.
+const RECEIPT_SETTLEMENT_CONFIRM_MS = 10000;
 
 let receiptSettlementsCache = {};
 let receiptSettlementsUnsubscribe = null;
-// In-flight optimistic write — { key, payload, previous } while Firestore saves.
+// In-flight optimistic write — { key, payload, previous, timer, awaitSnapshot }
+// while Firestore saves and until a snapshot actually carries the write.
 let receiptSettlementPending = null;
+
+/** Drops the in-flight record (and its safety timer) so snapshots win again. */
+function _clearReceiptSettlementPending() {
+    if (!receiptSettlementPending) return;
+    const timer = receiptSettlementPending.timer;
+    if (timer && typeof clearTimeout === 'function') {
+        try { clearTimeout(timer); } catch (e) {}
+    }
+    receiptSettlementPending = null;
+}
 
 /**
  * The single month-key helper behind the paid toggle: `YYYY-MM` with a
@@ -103,6 +118,24 @@ function _receiptPlaySettleChime() {
     if (typeof playTone === 'function') playTone('save');
 }
 
+/**
+ * Non-blocking notice for a settlement that could not be saved or streamed.
+ * Without it a rejected write only reverts the switch, which reads as a UI bug
+ * instead of the rules/connection problem it actually is.
+ */
+function _receiptSettlementToast(title, subtitle, icon, tier) {
+    if (typeof showToast !== 'function') return;
+    try {
+        showToast({
+            title: title,
+            subtitle: subtitle,
+            icon: icon || '⚠️',
+            tier: tier || 'silver',
+            duration: 4600
+        });
+    } catch (e) {}
+}
+
 /** Firestore document that carries the shared settlement map. */
 function _receiptSettlementsDoc() {
     if (typeof db === 'undefined' || !db) return null;
@@ -138,12 +171,18 @@ function initReceiptSettlementsListener() {
     try {
         receiptSettlementsUnsubscribe = ref.onSnapshot(docSnap => {
             const next = _receiptSettlementMapFromDoc(docSnap);
-            // A snapshot can land while a toggle is still in flight; the
-            // optimistic record wins until the write settles so the switch,
-            // stamp, and dropdown ✓ never snap back to stale data.
+            // A snapshot can land while a toggle is still in flight — and a
+            // snapshot that predates the write can land after it was saved. The
+            // optimistic record therefore wins until a snapshot actually
+            // carries it, so the switch, stamp, and dropdown ✓ never snap back
+            // to stale data.
             if (receiptSettlementPending) {
                 const pending = receiptSettlementPending;
-                next[pending.key] = { ...(next[pending.key] || {}), ...pending.payload };
+                const incoming = next[pending.key];
+                const confirmed = !!incoming
+                    && (incoming.paid === true) === (pending.payload.paid === true);
+                if (confirmed) _clearReceiptSettlementPending();
+                else next[pending.key] = { ...(incoming || {}), ...pending.payload };
             }
             receiptSettlementsCache = next;
             refreshPayoffReceipt();
@@ -152,6 +191,9 @@ function initReceiptSettlementsListener() {
             try {
                 console.error(`[Aureum] Payoff receipt settlements unavailable (${RECEIPT_SETTLEMENTS_COLLECTION}/${RECEIPT_SETTLEMENTS_DOC_ID}):`, err);
             } catch (e) {}
+            // Nothing can confirm an in-flight write without the listener.
+            _clearReceiptSettlementPending();
+            _receiptSettlementToast('Settlements offline', 'Could not stream the paid status of the statements.');
             refreshPayoffReceipt();
         });
     } catch (e) {
@@ -559,6 +601,7 @@ async function setPayoffReceiptPaid(paid) {
     const ref = _receiptSettlementsDoc();
     if (!ref) {
         try { console.error('[Aureum] Payoff receipt toggle needs Firestore, which is unavailable.'); } catch (e) {}
+        _receiptSettlementToast('Settlement unavailable', 'Firestore is not connected, so this statement cannot be saved.');
         return;
     }
 
@@ -576,22 +619,40 @@ async function setPayoffReceiptPaid(paid) {
     // 1. Optimistic state first, so the switch, stamp, date, and dropdown ✓
     //    move with the click instead of waiting for the round trip.
     receiptSettlementsCache[key] = { ...(previous || {}), ...payload };
-    receiptSettlementPending = { key, payload, previous };
+    // With a live listener the write only counts as settled once a snapshot
+    // carries it (see initReceiptSettlementsListener); the timer is the safety
+    // net for a confirmation that never arrives.
+    const awaitSnapshot = !!receiptSettlementsUnsubscribe;
+    const timer = (awaitSnapshot && typeof setTimeout === 'function')
+        ? setTimeout(() => {
+            _clearReceiptSettlementPending();
+            _paintPayoffReceiptSettlement();
+            updatePayoffReceiptButtonState();
+        }, RECEIPT_SETTLEMENT_CONFIRM_MS)
+        : null;
+    receiptSettlementPending = { key, payload, previous, timer, awaitSnapshot };
     _paintPayoffReceiptSettlement();
 
+    let failed = false;
     try {
         // 2. Nested month map + merge: only this month's leaf fields are
         //    patched, so the guild ticker and other months stay untouched.
         await ref.set({ [RECEIPT_SETTLEMENTS_FIELD]: { [key]: payload } }, { merge: true });
     } catch (err) {
+        failed = true;
         // Surface the rejection instead of failing silently, then mirror
         // Firestore so the receipt never claims a payment it did not save.
         try { console.error(`[Aureum] Payoff receipt settlement write failed for ${key}:`, err); } catch (e) {}
+        _receiptSettlementToast('Settlement not saved', `Firestore refused the write for ${key} — check the database rules.`);
         if (previous === undefined) delete receiptSettlementsCache[key];
         else receiptSettlementsCache[key] = previous;
     } finally {
-        if (receiptSettlementPending && receiptSettlementPending.key === key) {
-            receiptSettlementPending = null;
+        // A rejection always releases the switch. A saved write stays locked
+        // until the listener confirms it — or immediately when there is no
+        // listener that could ever confirm it.
+        if (receiptSettlementPending && receiptSettlementPending.key === key
+            && (failed || !receiptSettlementPending.awaitSnapshot)) {
+            _clearReceiptSettlementPending();
         }
         // 3. Repaint from the state above — never from a stale snapshot.
         _paintPayoffReceiptSettlement();

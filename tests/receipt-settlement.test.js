@@ -56,6 +56,7 @@ function createContext() {
     const writes = [];
     const listeners = [];
     const consoleErrors = [];
+    const toasts = [];
     let chimeCount = 0;
     let failWrites = false;
     let holdWrites = false;
@@ -121,7 +122,7 @@ function createContext() {
         getThermostatBadgeClasses: thermostat.getThermostatBadgeClasses,
         playTone() {},
         playReceiptSettleChime() { chimeCount += 1; },
-        showToast() {},
+        showToast(payload) { toasts.push(payload); },
         db: {
             collection(name) {
                 return {
@@ -147,6 +148,7 @@ function createContext() {
         writes,
         listeners,
         consoleErrors,
+        toasts,
         chimeCount: () => chimeCount,
         setFailWrites: value => { failWrites = !!value; },
         holdWrites: value => { holdWrites = !!value; },
@@ -510,4 +512,66 @@ test('a settle survives a page reload: the snapshot restores the stamp on reopen
 
 
 
+
+test('a snapshot that predates the write cannot revert a confirmed click', async () => {
+    const context = createContext();
+    const { sandbox, elements, listeners } = context;
+    seedElements(elements);
+    vm.runInContext('initReceiptSettlementsListener()', sandbox);
+    seedNovember(context);
+
+    context.holdWrites(true);
+    const inFlight = vm.runInContext('setPayoffReceiptPaid(true)', sandbox);
+    listeners[0].cb(settlementDocSnapshot({}));
+    context.releaseWrites();
+    await inFlight;
+
+    // Saved, but no snapshot has carried the write yet: the optimistic record
+    // still wins, so the switch does not flip back on a late/stale snapshot.
+    listeners[0].cb(settlementDocSnapshot({}));
+    assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'true');
+    assert.ok(elements['payoff-receipt-paid-meta'].innerHTML.includes('PAID ✓'));
+    assert.ok(elements['payoff-receipt-month-select'].innerHTML.includes('November 2026 ✓'));
+
+    // The confirming snapshot hands control back to the server.
+    listeners[0].cb(settlementDocSnapshot({
+        '2026-11': { paid: true, paidAt: '2026-12-01T07:30:00.000Z', markedBy: 'North' }
+    }));
+    assert.equal(elements['payoff-receipt-paid-toggle'].disabled, false);
+
+    // From here an authoritative un-paid record wins again (partner undid it).
+    listeners[0].cb(settlementDocSnapshot({
+        '2026-11': { paid: false, paidAt: null, markedBy: 'Cream' }
+    }));
+    assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'false');
+    assert.ok(!elements['payoff-receipt-paid-meta'].innerHTML.includes('PAID ✓'));
+});
+
+test('a rejected write releases the switch and explains itself', async () => {
+    const context = createContext();
+    const { sandbox, elements } = context;
+    seedElements(elements);
+    // A live listener must not leave the switch locked on a rejected write.
+    vm.runInContext('initReceiptSettlementsListener()', sandbox);
+    seedNovember(context);
+
+    context.setFailWrites(true);
+    await vm.runInContext('setPayoffReceiptPaid(true)', sandbox);
+
+    assert.equal(elements['payoff-receipt-paid-toggle'].getAttribute('aria-checked'), 'false');
+    assert.equal(elements['payoff-receipt-paid-toggle'].disabled, false, 'the switch is never stuck saving');
+    assert.ok(!elements['payoff-receipt-paid-meta'].innerHTML.includes('PAID ✓'));
+    assert.equal(context.toasts.length, 1, 'the rejection is surfaced instead of failing silently');
+    assert.ok(String(context.toasts[0].title).toLowerCase().includes('not saved'));
+    assert.ok(String(context.toasts[0].subtitle).includes('2026-11'));
+});
+
+test('index.html pins a version query on every local asset so fixes reach the browser', () => {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const refs = [...html.matchAll(/<(?:script|link)[^>]+(?:src|href)="((?:js|css)\/[^"]+)"/g)].map(m => m[1]);
+    assert.ok(refs.length >= 20, 'every local script and stylesheet is listed');
+    refs.forEach(ref => assert.match(ref, /\?v=[\w.-]+$/, `${ref} is cache-busted`));
+    // The receipt bundle is the one that carries the settlement toggle.
+    assert.ok(html.includes('js/receipt.js?v='), 'the receipt bundle is cache-busted too');
+});
 
