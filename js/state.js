@@ -83,9 +83,9 @@ let hudInfoPopupUser = null;
 let hudInfoPopupPinned = false;
 let hudInfoPopupHideTimer = null;
 let hudThermostatCache = { North: null, Cream: null };
+// Listener handles. The Firestore queries themselves live in js/firestore.js
+// (AureumStore), which owns exactly one listener per collection/document; these
+// only hold the consumer-unregister callbacks for the modules that subscribed.
 let settingsUnsubscribe = null;
 let globalLogsUnsubscribe = null;
-let userLogsUnsubscribe = null;
 let activityFeedUnsubscribe = null;
-let unsubscribeNorthSettings = null;
-let unsubscribeCreamSettings = null;

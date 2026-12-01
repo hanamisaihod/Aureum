@@ -17,6 +17,31 @@ firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
 const auth = firebase.auth();
 
+// ----------------------------------------------------------------------------
+// PERSISTENT LOCAL CACHE (IndexedDB)
+// ----------------------------------------------------------------------------
+// With disk persistence Firestore remembers the last state of every query it
+// was listening to: a page reload re-serves unchanged logs / journals from the
+// browser cache for 0 server reads and only downloads documents that were
+// actually added or modified. Without it, every listener attach (and every
+// unsubscribe → subscribe cycle) re-reads the entire collection from the server.
+//
+// Must resolve before the first listener/query is attached, so `AureumStore`
+// (js/firestore.js) and the boot path await this promise.
+const firestoreReady = (async () => {
+    if (!db || typeof db.enablePersistence !== 'function') return false;
+    try {
+        await db.enablePersistence({ synchronizeTabs: true });
+        return true;
+    } catch (err) {
+        try {
+            console.warn('[Aureum Firestore] Persistent cache unavailable — falling back to the in-memory cache.',
+                (err && err.code) ? err.code : err);
+        } catch (e) {}
+        return false;
+    }
+})();
+
 const RATING_DATA = {
     results: [
         { level: 1, icon: '⚡', title: 'Minimal', desc: 'Warmup or light prep' },

@@ -146,10 +146,9 @@ function _receiptSettlementsDoc() {
     }
 }
 
-/** Pulls the `receiptSettlements` month map out of the shared document. */
-function _receiptSettlementMapFromDoc(docSnap) {
+/** Pulls the `receiptSettlements` month map out of the shared document data. */
+function _receiptSettlementMapFromData(data) {
     const next = {};
-    const data = docSnap && typeof docSnap.data === 'function' ? docSnap.data() : null;
     const months = data && typeof data === 'object' ? data[RECEIPT_SETTLEMENTS_FIELD] : null;
     if (!months || typeof months !== 'object') return next;
     Object.keys(months).forEach(key => {
@@ -157,6 +156,12 @@ function _receiptSettlementMapFromDoc(docSnap) {
         if (record && typeof record === 'object') next[key] = record;
     });
     return next;
+}
+
+/** Pulls the `receiptSettlements` month map out of a raw document snapshot. */
+function _receiptSettlementMapFromDoc(docSnap) {
+    const data = docSnap && typeof docSnap.data === 'function' ? docSnap.data() : null;
+    return _receiptSettlementMapFromData(data);
 }
 
 /**
@@ -168,24 +173,31 @@ function initReceiptSettlementsListener() {
     if (receiptSettlementsUnsubscribe) stopReceiptSettlementsListener();
     const ref = _receiptSettlementsDoc();
     if (!ref) return;
+
+    // Shared store path: the guild ticker already listens to this exact
+    // document, so the receipts ride that listener (one read, not two).
+    if (typeof AureumStore !== 'undefined' && AureumStore) {
+        receiptSettlementsUnsubscribe = AureumStore.onActivityFeed(
+            'receipt:settlements',
+            (data, exists) => {
+                _applyReceiptSettlementSnapshot(exists ? (data || {}) : {});
+            },
+            err => {
+                try {
+                    console.error(`[Aureum] Payoff receipt settlements unavailable (${RECEIPT_SETTLEMENTS_COLLECTION}/${RECEIPT_SETTLEMENTS_DOC_ID}):`, err);
+                } catch (e) {}
+                _clearReceiptSettlementPending();
+                _receiptSettlementToast('Settlements offline', 'Could not stream the paid status of the statements.');
+                refreshPayoffReceipt();
+            }
+        );
+        return;
+    }
+
+    // Legacy single-document listener (kept for the standalone test harness).
     try {
         receiptSettlementsUnsubscribe = ref.onSnapshot(docSnap => {
-            const next = _receiptSettlementMapFromDoc(docSnap);
-            // A snapshot can land while a toggle is still in flight — and a
-            // snapshot that predates the write can land after it was saved. The
-            // optimistic record therefore wins until a snapshot actually
-            // carries it, so the switch, stamp, and dropdown ✓ never snap back
-            // to stale data.
-            if (receiptSettlementPending) {
-                const pending = receiptSettlementPending;
-                const incoming = next[pending.key];
-                const confirmed = !!incoming
-                    && (incoming.paid === true) === (pending.payload.paid === true);
-                if (confirmed) _clearReceiptSettlementPending();
-                else next[pending.key] = { ...(incoming || {}), ...pending.payload };
-            }
-            receiptSettlementsCache = next;
-            refreshPayoffReceipt();
+            _applyReceiptSettlementSnapshot(_receiptSettlementMapFromDoc(docSnap));
         }, err => {
             // Never fail silently: rules / offline problems must be visible.
             try {
@@ -200,6 +212,27 @@ function initReceiptSettlementsListener() {
         receiptSettlementsUnsubscribe = null;
         try { console.error('[Aureum] Payoff receipt settlement listener failed:', e); } catch (e2) {}
     }
+}
+
+/**
+ * Applies one incoming settlement map on top of any optimistic write.
+ * A snapshot can land while a toggle is still in flight — and a snapshot that
+ * predates the write can land after it was saved. The optimistic record
+ * therefore wins until a snapshot actually carries it, so the switch, stamp,
+ * and dropdown ✓ never snap back to stale data.
+ */
+function _applyReceiptSettlementSnapshot(next) {
+    const incoming = (next && typeof next === 'object') ? { ...next } : {};
+    if (receiptSettlementPending) {
+        const pending = receiptSettlementPending;
+        const record = incoming[pending.key];
+        const confirmed = !!record
+            && (record.paid === true) === (pending.payload.paid === true);
+        if (confirmed) _clearReceiptSettlementPending();
+        else incoming[pending.key] = { ...(record || {}), ...pending.payload };
+    }
+    receiptSettlementsCache = incoming;
+    refreshPayoffReceipt();
 }
 
 function stopReceiptSettlementsListener() {

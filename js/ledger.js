@@ -408,6 +408,22 @@ function _extractReactionsMapFromDocData(data) {
 function initGuildActivityFeedListener() {
     if (typeof activityFeedUnsubscribe === 'function' && activityFeedUnsubscribe) {
         activityFeedUnsubscribe();
+        activityFeedUnsubscribe = null;
+    }
+    // The receipt settlements live in this same document, so one shared
+    // listener serves both the ticker and the Payoff Receipt.
+    if (typeof AureumStore !== 'undefined' && AureumStore) {
+        activityFeedUnsubscribe = AureumStore.onActivityFeed('ledger:guild-feed', (data, exists) => {
+            _activityFeedLatestReactions = exists
+                ? _extractReactionsMapFromDocData(data || {})
+                : {};
+            _syncLiveReactionBadgesInDOM();
+            renderGuildActivityFeed();
+        }, () => {
+            _syncLiveReactionBadgesInDOM();
+            renderGuildActivityFeed();
+        });
+        return;
     }
     try {
         activityFeedUnsubscribe = db.collection('activity_feed').doc('latest').onSnapshot(doc => {

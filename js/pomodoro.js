@@ -442,31 +442,39 @@ function startGlobalUIRenderer(){
 }
 
 function attachPomoSpectatorListener(){
-    if(pomoSyncUnsubscribe)pomoSyncUnsubscribe();
+    if(pomoSyncUnsubscribe){try{pomoSyncUnsubscribe()}catch(e){}pomoSyncUnsubscribe=null;}
     const isSelf=(loggedInUser===viewedUser);
     $('pomo-spectator-banner').classList.toggle('hidden',isSelf);$('pomo-controls-box').classList.toggle('hidden',!isSelf);
     if(!isSelf){
         $('pomo-spectator-target').innerText=getUserDisplayName(viewedUser);
-        pomoSyncUnsubscribe=db.collection('settings').doc(viewedUser).onSnapshot(doc=>{
-            if(doc.exists){
-                spectatorSettings=doc.data();
-                $('pomo-spectator-target').innerText=getUserDisplayName(viewedUser);
-                if($('view-target-name'))$('view-target-name').innerText=getUserDisplayName(viewedUser);
-                applyThemeToBody(userSettings.userTheme);applyCursorToBody(userSettings.userCursor);
-                applyBackgroundPattern(userSettings.bgPattern,userSettings.bgOpacity);
-                renderBadgeGrid(new Set(spectatorSettings.unlockedBadges||[]));renderTodoList();
-                const live=spectatorSettings.livePomoState;
-                if(live){
-                    shadowSpectatorIsRunning=!!live.isRunning;
-                    if(shadowSpectatorIsRunning&&live.pomoEndTime){
-                        shadowSpectatorTime=Math.max(0,Math.ceil((live.pomoEndTime-Date.now())/1000));
-                        startShadowSpectatorTimer();
-                    }else{
-                        shadowSpectatorTime=live.pomoTime!==undefined?parseInt(live.pomoTime):1500;
-                        clearInterval(shadowSpectatorInterval);
-                    }
+        // Shares the store's single settings/{viewedUser} listener with the Duo
+        // HUD and the realtime settings consumer — no extra document read.
+        if(typeof AureumStore==='undefined'||!AureumStore){
+            applyThemeToBody(userSettings.userTheme);applyCursorToBody(userSettings.userCursor);applyBackgroundPattern(userSettings.bgPattern,userSettings.bgOpacity);renderTodoList();
+            return;
+        }
+        pomoSyncUnsubscribe=AureumStore.onSettings(viewedUser,'pomodoro:spectator',(data,exists)=>{
+            if(!exists)return;
+            spectatorSettings=data;
+            $('pomo-spectator-target').innerText=getUserDisplayName(viewedUser);
+            if($('view-target-name'))$('view-target-name').innerText=getUserDisplayName(viewedUser);
+            applyThemeToBody(userSettings.userTheme);applyCursorToBody(userSettings.userCursor);
+            applyBackgroundPattern(userSettings.bgPattern,userSettings.bgOpacity);
+            renderBadgeGrid(new Set(spectatorSettings.unlockedBadges||[]));renderTodoList();
+            const live=spectatorSettings.livePomoState;
+            if(live){
+                shadowSpectatorIsRunning=!!live.isRunning;
+                if(shadowSpectatorIsRunning&&live.pomoEndTime){
+                    shadowSpectatorTime=Math.max(0,Math.ceil((live.pomoEndTime-Date.now())/1000));
+                    startShadowSpectatorTimer();
+                }else{
+                    shadowSpectatorTime=live.pomoTime!==undefined?parseInt(live.pomoTime):1500;
+                    clearInterval(shadowSpectatorInterval);
                 }
             }
         });
-    }else{applyThemeToBody(userSettings.userTheme);applyCursorToBody(userSettings.userCursor);applyBackgroundPattern(userSettings.bgPattern,userSettings.bgOpacity);renderTodoList()}
+    }else{
+        if(typeof AureumStore!=='undefined'&&AureumStore)AureumStore.offSettings(viewedUser,'pomodoro:spectator');
+        applyThemeToBody(userSettings.userTheme);applyCursorToBody(userSettings.userCursor);applyBackgroundPattern(userSettings.bgPattern,userSettings.bgOpacity);renderTodoList();
+    }
 }

@@ -1155,10 +1155,17 @@ function _constellationSubscribe() {
         constellationState.localOnly = true;
         return;
     }
+    // Opt-in module: with the Forge toggle off the canvas must not cost a single
+    // document read, so no listener is ever attached.
+    if (!constellationIsEnabled()) {
+        constellationState.subscribed = false;
+        return;
+    }
     const user = constellationState.user;
     try {
         const domainUnsub = db.collection('skillDomains').where('user', '==', user).onSnapshot(snapshot => {
             if (constellationState.user !== user) return;
+            if (typeof aureumCountDocsRead === 'function') aureumCountDocsRead(snapshot.size, 'skillDomains', !!(snapshot.metadata && snapshot.metadata.fromCache));
             // First Firestore answer for this user: hand local work over once.
             if (snapshot.empty && _constellationSeedFromLocalOnce(user)) {
                 constellationState.localOnly = false;
@@ -1187,6 +1194,7 @@ function _constellationSubscribe() {
 
         const nodeUnsub = db.collection('skillNodes').where('user', '==', user).onSnapshot(snapshot => {
             if (constellationState.user !== user) return;
+            if (typeof aureumCountDocsRead === 'function') aureumCountDocsRead(snapshot.size, 'skillNodes', !!(snapshot.metadata && snapshot.metadata.fromCache));
             // A first-run migration (or one that failed offline) owns this
             // device's nodes — an empty echo must not wipe them.
             if (snapshot.empty && (constellationState.migrationPending || constellationState.migrationKeepLocal)) return;

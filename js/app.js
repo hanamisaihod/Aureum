@@ -9,13 +9,16 @@ auth.onAuthStateChanged(async u=>{
         loggedInUser=(u.uid==="ioxjbBLDH0NDLDWVoYCjq8p3PYU2"||u.email?.toLowerCase().includes("cream"))?'Cream':'North';
         viewedUser=loggedInUser;
         userSettings.role=loggedInUser==='Cream'?'author':'illustrator';
+        // Firestore's IndexedDB cache must be live before the first listener is
+        // attached, otherwise the attach throws and the app silently re-queries.
+        if(typeof aureumFirestoreReady==='function')await aureumFirestoreReady();
         // Paint the Constellation sidebar from the per-user local cache first.
         if(typeof constellationSeedSettingsFromCache==='function')constellationSeedSettingsFromCache(loggedInUser);
         initDuoHUDListeners();
-        if(typeof initReceiptSettlementsListener==='function')initReceiptSettlementsListener();
         if(typeof initHudInfoPopup==='function')initHudInfoPopup();
         initRealtimeSettingsListener();initGlobalHeaderGlowListener();
         if(typeof initGuildActivityFeedListener==='function')initGuildActivityFeedListener();
+        if(typeof initReceiptSettlementsListener==='function')initReceiptSettlementsListener();
         await initAndRecoverMyPomoState();
         updateUserSwitcherUI();initCharts();loadUserData();
         updateRatingUI('results');updateRatingUI('effort');updateWorkoutStrainUI();
@@ -24,31 +27,26 @@ auth.onAuthStateChanged(async u=>{
     }else{
         if(typeof restoreDefaultDocumentTitle==='function')restoreDefaultDocumentTitle();
         if(typeof constellationTeardown==='function')constellationTeardown(false);
-        // Drop the shared settlement listener with the session; the cache stays
-        // so the receipt can still paint the last known status on next sign-in.
-        if(typeof stopReceiptSettlementsListener==='function')stopReceiptSettlementsListener();
+        // Drop every listener with the session; the in-memory + IndexedDB cache
+        // stays so the next sign-in paints instantly and costs 0 reads.
+        if(typeof AureumStore!=='undefined'&&AureumStore)AureumStore.teardownSession();
         if(modal)modal.classList.remove('hidden');
         if(app)app.classList.add('hidden');
     }
 });
 
 function initDuoHUDListeners(){
-    if(unsubscribeNorthSettings)unsubscribeNorthSettings();
-    if(unsubscribeCreamSettings)unsubscribeCreamSettings();
-
-    unsubscribeNorthSettings=db.collection('settings').doc('North').onSnapshot(doc=>{
-        if(doc.exists)duoPresenceData.North.settings=doc.data();
-        renderDuoHUDCards();
-        refreshDuoAllowanceSurface();
-        if(typeof renderGuildActivityTicker==='function')renderGuildActivityTicker();
-        if(activeTab==='horizon'&&typeof renderHorizonView==='function')renderHorizonView();
-    });
-    unsubscribeCreamSettings=db.collection('settings').doc('Cream').onSnapshot(doc=>{
-        if(doc.exists)duoPresenceData.Cream.settings=doc.data();
-        renderDuoHUDCards();
-        refreshDuoAllowanceSurface();
-        if(typeof renderGuildActivityTicker==='function')renderGuildActivityTicker();
-        if(activeTab==='horizon'&&typeof renderHorizonView==='function')renderHorizonView();
+    // Both partner settings documents are watched by the shared store, so the
+    // Duo HUD, the viewed-user realtime listener, and the Pomodoro spectator all
+    // share ONE listener per document instead of one each.
+    if(typeof AureumStore==='undefined'||!AureumStore)return;
+    ['North','Cream'].forEach(u=>{
+        AureumStore.onSettings(u,`app:duo-${u}`,()=>{
+            renderDuoHUDCards();
+            refreshDuoAllowanceSurface();
+            if(typeof renderGuildActivityTicker==='function')renderGuildActivityTicker();
+            if(activeTab==='horizon'&&typeof renderHorizonView==='function')renderHorizonView();
+        });
     });
 }
 
@@ -148,10 +146,12 @@ function renderDuoHUDCards(){
 }
 
 function initRealtimeSettingsListener(){
-    if(settingsUnsubscribe)settingsUnsubscribe();
-    settingsUnsubscribe=db.collection('settings').doc(viewedUser).onSnapshot(doc=>{
-        if(doc.exists){
-            const data=doc.data();
+    if(typeof AureumStore==='undefined'||!AureumStore)return;
+    if(settingsUnsubscribe){try{settingsUnsubscribe()}catch(e){}settingsUnsubscribe=null;}
+    // One consumer id, one listener: switching users re-points this consumer at
+    // the new document instead of tearing a query down and rebuilding it.
+    settingsUnsubscribe=AureumStore.onSettings(viewedUser,'app:realtime',(data,exists)=>{
+        if(exists){
             if(loggedInUser===viewedUser){
                 userSettings={...userSettings,...data};
                 if(typeof data.showMonthlyCodex==='boolean'){
@@ -185,7 +185,9 @@ function initRealtimeSettingsListener(){
         updateSettingsUI();renderTodoList();renderDuoHUDCards();
         if(typeof renderGuildActivityTicker==='function')renderGuildActivityTicker();
         if(typeof renderMonthlyPerformanceCodex==='function')renderMonthlyPerformanceCodex();
-        if(currentRawLogsCache.length>0)loadUserData();
+        // Pure cache render — this used to re-attach the whole `logs` query on
+        // every single settings write (presence, pomo sync, badges, saves).
+        if(currentRawLogsCache.length>0)renderUserDataFromLogsCache();
         // Settings (incl. completedPomoHistory) feed the Horizon projections and
         // duration distribution, so re-render live while that tab is mounted.
         if(activeTab==='horizon'&&typeof renderHorizonView==='function')renderHorizonView();
@@ -193,32 +195,18 @@ function initRealtimeSettingsListener(){
 }
 
 function initGlobalHeaderGlowListener(){
-    if(globalLogsUnsubscribe)globalLogsUnsubscribe();
-    const now=new Date(),startToday=new Date(now.getFullYear(),now.getMonth(),now.getDate());
-    globalLogsUnsubscribe=db.collection('logs').onSnapshot(snapshot=>{
-        let nH=0,cH=0,nLogs=[],cLogs=[],allLogs=[];
-        snapshot.forEach(doc=>{
-            const d=doc.data();
-            d.id=doc.id;
-            allLogs.push(d);
-            const logDate=getLogDate(d);
-            if(d.user==='North'){
-                nLogs.push(d);
-                if(logDate>=startToday&&d.type==='work')nH+=(d.hours||0);
-            }else if(d.user==='Cream'){
-                cLogs.push(d);
-                if(logDate>=startToday&&d.type==='work')cH+=(d.hours||0);
-            }
-        });
-        duoPresenceData.North.hoursToday=nH;duoPresenceData.Cream.hoursToday=cH;
-        duoPresenceData.North.logs=nLogs;duoPresenceData.Cream.logs=cLogs;
-        globalAllLogsCache=allLogs;
+    if(typeof AureumStore==='undefined'||!AureumStore)return;
+    if(globalLogsUnsubscribe){try{globalLogsUnsubscribe()}catch(e){}globalLogsUnsubscribe=null;}
+    // The single `logs` listener. Both partners are derived from this one
+    // snapshot set — there is no second per-user query anywhere in the app.
+    globalLogsUnsubscribe=AureumStore.onLogs('app:global-logs',()=>{
         renderDuoHUDCards();
         refreshDuoAllowanceSurface();
         if(typeof renderGuildActivityTicker==='function')renderGuildActivityTicker();
         // Keeps the Horizon duo scope honest as either partner logs new entries.
         if(activeTab==='horizon'&&typeof renderHorizonView==='function')renderHorizonView();
     });
+    AureumStore.ensureLogs();
 }
 
 async function handleLogin(e){
@@ -231,6 +219,8 @@ function handleLogout(){auth.signOut()}
 function switchActiveUser(target){
     viewedUser=target;
     if(typeof resetHorizonUserSelection==='function')resetHorizonUserSelection();
+    // Re-derive the viewed slice from the shared cache — no new query.
+    if(typeof AureumStore!=='undefined'&&AureumStore)AureumStore.refreshUserSlices();
     initRealtimeSettingsListener();updateUserSwitcherUI();attachPomoSpectatorListener();loadUserData();
     // Constellation is user-scoped: always drop the previous user's listeners.
     if(typeof constellationHandleUserSwitch==='function')constellationHandleUserSwitch();
@@ -553,85 +543,98 @@ function renderAllowanceMultiplierUI(info,spillover){
     renderAllowanceSpilloverIndicators(spill);
 }
 
+/**
+ * Entry point kept for every existing caller (log forms, Forge save, chart
+ * filters, user switch). It no longer owns a query: the shared store owns the
+ * single `logs` listener and this only registers the render consumer.
+ */
 function loadUserData(){
-    if(userLogsUnsubscribe)userLogsUnsubscribe();
-    userLogsUnsubscribe=db.collection('logs').where('user','==',viewedUser).onSnapshot(snapshot=>{
-        let rawLogs=[],monthlyPoints=0,todayHours=0,todayLogs=[];
-        const now=new Date(),startToday=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+    if(typeof AureumStore==='undefined'||!AureumStore)return;
+    AureumStore.ensureLogs();
+    AureumStore.onLogs('app:user-data',renderUserDataFromLogsCache);
+    if(AureumStore.logs.ready)renderUserDataFromLogsCache();
+}
 
-        snapshot.forEach(doc=>{
-            const d=doc.data();d.id=doc.id;rawLogs.push(d);
-            const lDate=getLogDate(d);
-            if(lDate>=startToday)todayLogs.push(d);
-            if(d.type==='work'){
-                if(lDate.getFullYear()===now.getFullYear()&&lDate.getMonth()===now.getMonth())monthlyPoints+=(d.points||0);
-                if(lDate>=startToday)todayHours+=(d.hours||0);
-            }
-        });
+/**
+ * Pure re-render of every log-derived surface from the shared in-memory cache.
+ * Zero Firestore reads — the store already delivered the documents.
+ */
+function renderUserDataFromLogsCache(){
+    if(typeof AureumStore==='undefined'||!AureumStore)return;
+    // Already sorted newest-first by the store.
+    const rawLogs=AureumStore.logsForUser(viewedUser);
+    let monthlyPoints=0,todayHours=0;
+    const now=new Date(),startToday=new Date(now.getFullYear(),now.getMonth(),now.getDate());
 
-        rawLogs.sort((a,b)=>getLogDate(b).getTime()-getLogDate(a).getTime());
-        currentTodayHoursLogged=todayHours;currentRawLogsCache=rawLogs;
+    for(let i=0;i<rawLogs.length;i++){
+        const d=rawLogs[i];
+        if(d.type!=='work')continue;
+        const lDate=getLogDate(d);
+        if(lDate.getFullYear()===now.getFullYear()&&lDate.getMonth()===now.getMonth())monthlyPoints+=(d.points||0);
+        if(lDate>=startToday)todayHours+=(d.hours||0);
+    }
 
-        const activeSettings=(loggedInUser===viewedUser)?userSettings:((typeof spectatorSettings!=='undefined'&&spectatorSettings)||duoPresenceData[viewedUser]?.settings||userSettings);
-        const targetPts=(activeSettings.weeklyHours||10)*12,pointRate=targetPts>0?((activeSettings.monthlyCash||8000)/targetPts):0,maxCash=(activeSettings.monthlyCash||8000)*((activeSettings.maxBonusCapPct||125)/100);
-        const choreHours=sumMonthlyChoreHours(rawLogs,now.getFullYear(),now.getMonth());
-        const baseAllowance=Math.min(monthlyPoints*pointRate,maxCash);
-        // maxCash is the hard monthly limit: target allowance × max bonus cap %.
-        // The chore bonus is applied inside the limit and can never exceed it.
-        const allowanceBreakdown=calculateMonthlyAllowanceBreakdown(baseAllowance,choreHours,maxCash);
-        // Co-Op Spillover is recomputed from the raw snapshot on every render, so
-        // late chore-tier jumps and deleted logs can never leave it stale.
-        const duoAllowance=computeDuoAllowanceSnapshot(now.getFullYear(),now.getMonth());
-        const viewedSpillover=duoAllowance?(duoAllowance[viewedUser]||null):null;
-        const finalPayout=viewedSpillover?viewedSpillover.finalPayout:allowanceBreakdown.finalMonthlyAllowance,softCap=userSettings.dailySoftCap||4;
-        const isVaulted=activeSettings.vaultedMonths?.[`${now.getFullYear()}-${now.getMonth()}`];
+    currentTodayHoursLogged=todayHours;currentRawLogsCache=rawLogs;
 
-        const pEl=$('monthly-payout');
-        pEl.innerText=`฿${Math.round(finalPayout).toLocaleString()}`;
-        pEl.className=isVaulted?"text-3xl font-extrabold text-amber-400 mt-1.5 opacity-70 line-through":"text-3xl font-extrabold text-emerald-400 mt-1.5";
-        renderAllowanceMultiplierUI(allowanceBreakdown,viewedSpillover);
-        if(typeof refreshPayoffReceipt==='function')refreshPayoffReceipt();
+    const activeSettings=(loggedInUser===viewedUser)?userSettings:((typeof spectatorSettings!=='undefined'&&spectatorSettings)||duoPresenceData[viewedUser]?.settings||userSettings);
+    const targetPts=(activeSettings.weeklyHours||10)*12,pointRate=targetPts>0?((activeSettings.monthlyCash||8000)/targetPts):0,maxCash=(activeSettings.monthlyCash||8000)*((activeSettings.maxBonusCapPct||125)/100);
+    const choreHours=sumMonthlyChoreHours(rawLogs,now.getFullYear(),now.getMonth());
+    const baseAllowance=Math.min(monthlyPoints*pointRate,maxCash);
+    // maxCash is the hard monthly limit: target allowance × max bonus cap %.
+    // The chore bonus is applied inside the limit and can never exceed it.
+    const allowanceBreakdown=calculateMonthlyAllowanceBreakdown(baseAllowance,choreHours,maxCash);
+    // Co-Op Spillover is recomputed from the raw cache on every render, so
+    // late chore-tier jumps and deleted logs can never leave it stale.
+    const duoAllowance=computeDuoAllowanceSnapshot(now.getFullYear(),now.getMonth());
+    const viewedSpillover=duoAllowance?(duoAllowance[viewedUser]||null):null;
+    const finalPayout=viewedSpillover?viewedSpillover.finalPayout:allowanceBreakdown.finalMonthlyAllowance,softCap=userSettings.dailySoftCap||4;
+    const isVaulted=activeSettings.vaultedMonths?.[`${now.getFullYear()}-${now.getMonth()}`];
 
-        $('today-hours-label').innerText=`${formatHours(todayHours)} / ${formatHours(softCap)} hrs`;
-        $('daily-bar').style.width=`${Math.min((todayHours/softCap)*100,100)}%`;
+    const pEl=$('monthly-payout');
+    pEl.innerText=`฿${Math.round(finalPayout).toLocaleString()}`;
+    pEl.className=isVaulted?"text-3xl font-extrabold text-amber-400 mt-1.5 opacity-70 line-through":"text-3xl font-extrabold text-emerald-400 mt-1.5";
+    renderAllowanceMultiplierUI(allowanceBreakdown,viewedSpillover);
+    if(typeof refreshPayoffReceipt==='function')refreshPayoffReceipt();
 
-        const statusEl=$('daily-cap-status'),badge=$('milestone-2h-badge'),notice=$('work-form-softcap-notice'),yieldPill=$('allowance-yield-pill');
-        if(todayHours>=softCap){
-            statusEl.innerText="🍵 Soft Cap Active (25% Yield)";statusEl.className="text-xs font-semibold theme-accent-text";
-            badge.innerText="✨ Baseline Reached";badge.className="text-[10px] font-bold theme-accent-text";notice?.classList.remove('hidden');
-            yieldPill.innerText="🍵 Soft Cap";yieldPill.className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20";
-        }else if(todayHours>=2.0){
-            statusEl.innerText=`${formatHours(softCap-todayHours)} hrs remaining today`;statusEl.className="text-xs text-slate-400 font-medium";
-            badge.innerText="🎯 2.0h Reached!";badge.className="text-[10px] font-bold text-emerald-400";notice?.classList.add('hidden');
-            yieldPill.innerText="⚡ Standard";yieldPill.className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
-        }else{
-            statusEl.innerText=`${formatHours(softCap-todayHours)} hrs remaining today`;statusEl.className="text-xs text-slate-400 font-medium";
-            badge.innerText="2.0h Base";badge.className="text-[10px] font-semibold text-slate-500";notice?.classList.add('hidden');
-            yieldPill.innerText="⚡ Standard";yieldPill.className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
-        }
+    $('today-hours-label').innerText=`${formatHours(todayHours)} / ${formatHours(softCap)} hrs`;
+    $('daily-bar').style.width=`${Math.min((todayHours/softCap)*100,100)}%`;
 
-        if(duoPresenceData[viewedUser]){
-            duoPresenceData[viewedUser].logs=rawLogs;
-        }
-        renderDuoHUDCards();
+    const statusEl=$('daily-cap-status'),badge=$('milestone-2h-badge'),notice=$('work-form-softcap-notice'),yieldPill=$('allowance-yield-pill');
+    if(todayHours>=softCap){
+        statusEl.innerText="🍵 Soft Cap Active (25% Yield)";statusEl.className="text-xs font-semibold theme-accent-text";
+        badge.innerText="✨ Baseline Reached";badge.className="text-[10px] font-bold theme-accent-text";notice?.classList.remove('hidden');
+        yieldPill.innerText="🍵 Soft Cap";yieldPill.className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20";
+    }else if(todayHours>=2.0){
+        statusEl.innerText=`${formatHours(softCap-todayHours)} hrs remaining today`;statusEl.className="text-xs text-slate-400 font-medium";
+        badge.innerText="🎯 2.0h Reached!";badge.className="text-[10px] font-bold text-emerald-400";notice?.classList.add('hidden');
+        yieldPill.innerText="⚡ Standard";yieldPill.className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
+    }else{
+        statusEl.innerText=`${formatHours(softCap-todayHours)} hrs remaining today`;statusEl.className="text-xs text-slate-400 font-medium";
+        badge.innerText="2.0h Base";badge.className="text-[10px] font-semibold text-slate-500";notice?.classList.add('hidden');
+        yieldPill.innerText="⚡ Standard";yieldPill.className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
+    }
 
-        updateGoalGauge(finalPayout,(activeSettings.monthlyCash||8000));
-        updateChartData('work',rawLogs,pointRate,maxCash);
-        updateChartData('sanctuary',rawLogs,pointRate,maxCash);
+    if(duoPresenceData[viewedUser]){
+        duoPresenceData[viewedUser].logs=rawLogs;
+    }
+    renderDuoHUDCards();
 
-        const todayDiary=rawLogs.find(l=>l.type==='diary'&&getLogDate(l)>=startToday);
-        $('diary-text').value=todayDiary?todayDiary.text:'';
-        $('diary-status-badge').innerText=todayDiary?"Reflection Saved ✨":"Jot down thoughts";
+    updateGoalGauge(finalPayout,(activeSettings.monthlyCash||8000));
+    updateChartData('work',rawLogs,pointRate,maxCash);
+    updateChartData('sanctuary',rawLogs,pointRate,maxCash);
 
-        const diaryLogs=rawLogs.filter(l=>l.type==='diary');
-        renderJournalBookView(diaryLogs);
+    const todayDiary=rawLogs.find(l=>l.type==='diary'&&getLogDate(l)>=startToday);
+    $('diary-text').value=todayDiary?todayDiary.text:'';
+    $('diary-status-badge').innerText=todayDiary?"Reflection Saved ✨":"Jot down thoughts";
 
-        populateAndFilterLedger();
-        if(typeof renderGuildActivityTicker==='function')renderGuildActivityTicker();
-        if(typeof renderMonthlyPerformanceCodex==='function')renderMonthlyPerformanceCodex();
-        evaluateBadges(rawLogs,userSettings.completedPomoHistory||[],viewedUser);
-        if(activeTab==='horizon'&&typeof renderHorizonView==='function')renderHorizonView();
-    });
+    const diaryLogs=rawLogs.filter(l=>l.type==='diary');
+    renderJournalBookView(diaryLogs);
+
+    populateAndFilterLedger();
+    if(typeof renderGuildActivityTicker==='function')renderGuildActivityTicker();
+    if(typeof renderMonthlyPerformanceCodex==='function')renderMonthlyPerformanceCodex();
+    evaluateBadges(rawLogs,userSettings.completedPomoHistory||[],viewedUser);
+    if(activeTab==='horizon'&&typeof renderHorizonView==='function')renderHorizonView();
 }
 
 try {
