@@ -8,7 +8,11 @@
 
 const RECEIPT_MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'];
+const RECEIPT_MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+// Temporary modal period state. `null` means "not chosen yet", so every open
+// re-derives the default (see resolvePayoffReceiptDefaultPeriod).
 let payoffReceiptYear = null;
 let payoffReceiptMonth = null;
 
@@ -59,17 +63,125 @@ function _receiptHours(value) {
     return `${(Number.isFinite(num) ? num : 0).toFixed(2)} h`;
 }
 
-function getPayoffReceiptMonthBounds() {
-    const now = new Date();
-    let minMs = new Date(now.getFullYear(), now.getMonth() - 11, 1).getTime();
+function _receiptPeriodKey(year, month) {
+    return `${year}-${month}`;
+}
+
+/**
+ * Accepts an optional reference date. Cross-realm safe (Node's vm test harness
+ * passes Dates created in another realm, where `instanceof Date` is false).
+ */
+function _receiptRefDate(now) {
+    if (now && typeof now.getTime === 'function') {
+        const ms = now.getTime();
+        if (Number.isFinite(ms)) return now;
+    }
+    return new Date();
+}
+
+function _receiptPeriodLabel(year, month) {
+    return `${RECEIPT_MONTH_NAMES[month]} ${year}`;
+}
+
+/**
+ * Subtle date-range caption for the selected statement month,
+ * e.g. `Nov 1 – Nov 30, 2026`.
+ */
+function _receiptMonthRangeLabel(year, month) {
+    const lastDay = new Date(year, month + 1, 0).getDate();
+    const abbr = RECEIPT_MONTH_ABBR[month];
+    return `${abbr} 1 – ${abbr} ${lastDay}, ${year}`;
+}
+
+/**
+ * Statement periods offered by the receipt switcher, newest first:
+ * the current calendar month, the month before it, and every earlier month
+ * that already has work/chore entries inside the logs array the app has
+ * loaded. No extra collection or date math is added — the month stamps come
+ * straight from the existing log documents.
+ *
+ * @param {Date} [now] - Optional reference date (tests / deterministic renders)
+ * @returns {Array<{key: string, year: number, month: number, label: string}>}
+ */
+function getPayoffReceiptMonthOptions(now) {
+    const ref = _receiptRefDate(now);
+    const currentYear = ref.getFullYear();
+    const currentMonth = ref.getMonth();
+    const seen = new Set();
+    const options = [];
+
+    const add = (year, month) => {
+        const key = _receiptPeriodKey(year, month);
+        if (seen.has(key)) return;
+        seen.add(key);
+        options.push({ key, year, month, label: _receiptPeriodLabel(year, month) });
+    };
+
+    add(currentYear, currentMonth);
+    const prev = new Date(currentYear, currentMonth - 1, 1);
+    add(prev.getFullYear(), prev.getMonth());
+
+    // Earlier months that actually carry logged work or chores. The current
+    // month is already first, so anything at/after it is skipped here.
+    const loggedMonths = [];
     _receiptAllLogs().forEach(log => {
-        if (!log || !log.timestamp) return;
+        if (!log || (log.type !== 'work' && log.type !== 'chore')) return;
         const d = getLogDate(log);
         if (!d || isNaN(d.getTime())) return;
-        const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
-        if (monthStart < minMs) minMs = monthStart;
+        const year = d.getFullYear();
+        const month = d.getMonth();
+        if (year > currentYear || (year === currentYear && month >= currentMonth)) return;
+        loggedMonths.push({ year, month });
     });
-    return { minMs, maxMs: new Date(now.getFullYear(), now.getMonth(), 1).getTime() };
+    loggedMonths.sort((a, b) => (b.year * 12 + b.month) - (a.year * 12 + a.month));
+    loggedMonths.forEach(entry => add(entry.year, entry.month));
+
+    return options;
+}
+
+function _receiptMonthLoggedHours(year, month, logs) {
+    return (logs || []).reduce((total, log) => {
+        if (!log || (log.type !== 'work' && log.type !== 'chore')) return total;
+        const d = getLogDate(log);
+        if (!d || isNaN(d.getTime()) || d.getFullYear() !== year || d.getMonth() !== month) return total;
+        const hrs = parseFloat(log.hours);
+        return Number.isFinite(hrs) && hrs > 0 ? total + hrs : total;
+    }, 0);
+}
+
+/**
+ * Opening period for the receipt. During the first 5 days of a new month, if
+ * the fresh month has no logged hours yet while the previous month does, the
+ * statement opens on last month so closing it out takes zero extra clicks.
+ * Outside that window (or when the current month already has logs) it opens on
+ * the current calendar month.
+ *
+ * @param {Date} [now] - Optional reference date (tests / deterministic renders)
+ * @returns {{year: number, month: number}}
+ */
+function resolvePayoffReceiptDefaultPeriod(now) {
+    const ref = _receiptRefDate(now);
+    const year = ref.getFullYear();
+    const month = ref.getMonth();
+    if (ref.getDate() <= 5) {
+        const prev = new Date(year, month - 1, 1);
+        const prevYear = prev.getFullYear();
+        const prevMonth = prev.getMonth();
+        const logs = _receiptAllLogs();
+        if (_receiptMonthLoggedHours(year, month, logs) <= 0
+            && _receiptMonthLoggedHours(prevYear, prevMonth, logs) > 0) {
+            return { year: prevYear, month: prevMonth };
+        }
+    }
+    return { year, month };
+}
+
+function _receiptActivePeriod() {
+    const now = new Date();
+    return {
+        year: payoffReceiptYear === null ? now.getFullYear() : payoffReceiptYear,
+        month: payoffReceiptMonth === null ? now.getMonth() : payoffReceiptMonth
+    };
 }
 
 function _receiptDuoMonthTotals(year, month) {
@@ -98,6 +210,11 @@ function _receiptDuoMonthTotals(year, month) {
 function updatePayoffReceiptButtonState() {
     const btn = $('open-payoff-receipt-btn');
     if (!btn) return;
+    // The trigger stays available all month long — including the first days of a
+    // new month where the fresh month still has zero logged hours/earnings.
+    btn.classList.remove('hidden');
+    btn.disabled = false;
+    btn.setAttribute('aria-haspopup', 'dialog');
     const now = new Date();
     const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const daysLeft = lastDay - now.getDate();
@@ -115,10 +232,12 @@ function updatePayoffReceiptButtonState() {
 
 function openPayoffReceipt(e) {
     if (e && e.stopPropagation) e.stopPropagation();
-    const now = new Date();
+    // The period is reset on close, so the default rule (current month, or last
+    // month during the first 5 days of a fresh month) is evaluated fresh here.
     if (payoffReceiptYear === null || payoffReceiptMonth === null) {
-        payoffReceiptYear = now.getFullYear();
-        payoffReceiptMonth = now.getMonth();
+        const period = resolvePayoffReceiptDefaultPeriod();
+        payoffReceiptYear = period.year;
+        payoffReceiptMonth = period.month;
     }
     const modal = $('payoff-receipt-modal');
     if (modal) {
@@ -136,19 +255,48 @@ function closePayoffReceipt(e) {
         modal.classList.add('hidden');
         modal.setAttribute('aria-hidden', 'true');
     }
+    // Drop the temporary browsing period so reopening later starts from the
+    // default again instead of the last month that was inspected.
+    payoffReceiptYear = null;
+    payoffReceiptMonth = null;
 }
 
+/**
+ * Steps the statement one available period older (`delta < 0`) or newer.
+ * Navigation is limited to the periods offered by the dropdown, so the
+ * newest arrow always stops on the current calendar month.
+ */
 function shiftPayoffReceiptMonth(delta, e) {
     if (e && e.stopPropagation) e.stopPropagation();
-    const now = new Date();
-    const baseYear = payoffReceiptYear === null ? now.getFullYear() : payoffReceiptYear;
-    const baseMonth = payoffReceiptMonth === null ? now.getMonth() : payoffReceiptMonth;
-    const target = new Date(baseYear, baseMonth + (parseInt(delta, 10) || 0), 1);
-    const bounds = getPayoffReceiptMonthBounds();
-    const targetMs = Math.min(Math.max(target.getTime(), bounds.minMs), bounds.maxMs);
-    const next = new Date(targetMs);
-    payoffReceiptYear = next.getFullYear();
-    payoffReceiptMonth = next.getMonth();
+    const step = (parseInt(delta, 10) || 0) < 0 ? -1 : 1;
+    const periods = getPayoffReceiptMonthOptions().slice().reverse(); // oldest -> newest
+    if (periods.length === 0) return;
+    const active = _receiptActivePeriod();
+    const activeKey = _receiptPeriodKey(active.year, active.month);
+    const index = periods.findIndex(p => p.key === activeKey);
+    const nextIndex = index === -1
+        ? periods.length - 1
+        : Math.min(Math.max(index + step, 0), periods.length - 1);
+    const next = periods[nextIndex];
+    if (!next || next.key === activeKey) return;
+    payoffReceiptYear = next.year;
+    payoffReceiptMonth = next.month;
+    renderPayoffReceipt();
+    playTone('step');
+}
+
+/** Dropdown handler: switches the statement to the chosen `year-month` value. */
+function selectPayoffReceiptMonth(value, e) {
+    if (e && e.stopPropagation) e.stopPropagation();
+    const match = /^(\d{4})-(\d{1,2})$/.exec(String(value || ''));
+    if (!match) return;
+    const year = parseInt(match[1], 10);
+    const month = parseInt(match[2], 10);
+    if (!Number.isFinite(year) || !Number.isFinite(month) || month < 0 || month > 11) return;
+    const active = _receiptActivePeriod();
+    if (year === active.year && month === active.month) return;
+    payoffReceiptYear = year;
+    payoffReceiptMonth = month;
     renderPayoffReceipt();
     playTone('step');
 }
@@ -256,6 +404,7 @@ function computePayoffReceiptData(year, month) {
         partner, partnerName: getUserDisplayName(partner),
         spilloverSent, spilloverReceived, hasSpillover,
         personalCappedEarned, finalPayout,
+        duoAllowance,
         duo: _receiptDuoMonthTotals(year, month)
     };
 }
@@ -270,21 +419,59 @@ function renderPayoffReceipt() {
     const data = computePayoffReceiptData(year, month);
 
     body.innerHTML = _buildPayoffReceiptHtml(data);
+    _renderPayoffReceiptPeriodControls(year, month, data);
+}
 
-    const labelEl = $('payoff-receipt-month-label');
-    if (labelEl) labelEl.innerText = data.monthTitle;
+/**
+ * Syncs the compact period switcher with the statement on screen: the
+ * `‹ Month Year ›` row, the month dropdown, and the date-range caption.
+ * Everything is derived from the logs already in memory — the dropdown offers
+ * the current calendar month, the month before it, and any earlier month with
+ * logged work/chores (newest first).
+ */
+function _renderPayoffReceiptPeriodControls(year, month, data) {
+    const activeKey = _receiptPeriodKey(year, month);
+    const periods = getPayoffReceiptMonthOptions();
 
-    const bounds = getPayoffReceiptMonthBounds();
-    const monthStartMs = new Date(year, month, 1).getTime();
-    const prevBtn = $('payoff-receipt-prev');
-    const nextBtn = $('payoff-receipt-next');
-    if (prevBtn) {
-        prevBtn.disabled = monthStartMs <= bounds.minMs;
-        prevBtn.classList.toggle('opacity-40', prevBtn.disabled);
+    // Guard: keep a matching option even if the chosen period is not in the
+    // offered list, so the dropdown never silently shows a different month.
+    const dropdown = periods.map(p => ({ key: p.key, label: p.label }));
+    if (!dropdown.some(p => p.key === activeKey)) {
+        dropdown.unshift({
+            key: activeKey,
+            label: (data && data.monthTitle) || _receiptPeriodLabel(year, month)
+        });
     }
+
+    const select = $('payoff-receipt-month-select');
+    if (select) {
+        const markup = dropdown
+            .map(p => `<option value="${p.key}">${escapeHtml(p.label)}</option>`)
+            .join('');
+        // Only touch the DOM when the option set actually changed so an open
+        // dropdown (and its focus) survives the periodic live refresh.
+        if (select.innerHTML !== markup) select.innerHTML = markup;
+        if (select.value !== activeKey) select.value = activeKey;
+    }
+
+    const rangeEl = $('payoff-receipt-month-range');
+    if (rangeEl) rangeEl.innerText = _receiptMonthRangeLabel(year, month);
+
+    // Oldest -> newest so the arrows read naturally: ‹ steps back, › steps on.
+    const sequence = (periods.length ? periods : dropdown).slice().reverse();
+    const index = sequence.findIndex(p => p.key === activeKey);
+    const atOldest = index === -1 ? true : index <= 0;
+    const atNewest = index === -1 ? true : index >= sequence.length - 1;
+
+    const prevBtn = $('payoff-receipt-prev');
+    if (prevBtn) {
+        prevBtn.disabled = atOldest;
+        prevBtn.setAttribute('aria-disabled', String(atOldest));
+    }
+    const nextBtn = $('payoff-receipt-next');
     if (nextBtn) {
-        nextBtn.disabled = monthStartMs >= bounds.maxMs;
-        nextBtn.classList.toggle('opacity-40', nextBtn.disabled);
+        nextBtn.disabled = atNewest;
+        nextBtn.setAttribute('aria-disabled', String(atNewest));
     }
 }
 
@@ -426,8 +613,53 @@ function _receiptHabitDuoSectionHtml(d) {
                     <div class="text-sm font-black font-mono text-sky-300">${_receiptHours(duo.choreH)}</div>
                 </div>
             </div>
-            <div class="text-[9px] font-mono text-slate-500 mt-1.5">North ${_receiptHours(duo.North.workH)} work · ${_receiptHours(duo.North.choreH)} chores</div>
-            <div class="text-[9px] font-mono text-slate-500">Cream ${_receiptHours(duo.Cream.workH)} work · ${_receiptHours(duo.Cream.choreH)} chores</div>
+            <div class="grid grid-cols-2 gap-2 mt-1.5">${_receiptPartnerBreakdownHtml(d)}</div>
         </div>
     </section>`;
+}
+
+/**
+ * Both partners' statement figures for the selected month: work + chore hours,
+ * the earned chore tier multiplier, the personal cap, the active Co-Op
+ * Spillover direction, and the final payout. Every number comes straight from
+ * the shared duo allowance snapshot (no extra calculation).
+ */
+function _receiptPartnerBreakdownHtml(d) {
+    const snapshot = d.duoAllowance || null;
+    const duo = d.duo || {};
+    return ['North', 'Cream'].map(userKey => {
+        const entry = snapshot ? snapshot[userKey] : null;
+        const hours = duo[userKey] || { workH: 0, choreH: 0 };
+        const workH = entry && Number.isFinite(entry.workHours) ? entry.workHours : hours.workH;
+        const choreH = entry && Number.isFinite(entry.choreHours) ? entry.choreHours : hours.choreH;
+        const tier = entry
+            ? `${entry.tierLabel} · ×${Number(entry.multiplier || 1).toFixed(2)}`
+            : '—';
+        const cap = entry && Number.isFinite(entry.personalCeiling) ? _receiptMoney(entry.personalCeiling) : '—';
+        const sent = entry ? (Number(entry.spilloverSent) || 0) : 0;
+        const received = entry ? (Number(entry.spilloverReceived) || 0) : 0;
+        let spill = '—';
+        let spillTint = 'text-slate-500';
+        if (sent > 0) {
+            spill = `−${_receiptMoney2(sent)} sent`;
+            spillTint = 'text-amber-300';
+        } else if (received > 0) {
+            spill = `+${_receiptMoney2(received)} received`;
+            spillTint = 'text-emerald-400';
+        } else if (entry) {
+            spill = 'No Co-Op transfer';
+        }
+        const payout = entry && Number.isFinite(entry.finalPayout) ? _receiptMoney(entry.finalPayout) : '—';
+        const isViewer = userKey === viewedUser;
+        return `<div class="p-2 rounded-lg bg-slate-900/70 border border-slate-800">
+            <div class="flex items-center justify-between gap-1">
+                <span class="text-[8px] uppercase tracking-wider font-extrabold ${isViewer ? 'text-amber-300' : 'text-slate-400'}">${escapeHtml(getUserDisplayName(userKey))}</span>
+                <span class="text-[10px] font-black font-mono text-emerald-300">${payout}</span>
+            </div>
+            <div class="text-[9px] font-mono text-slate-400 mt-0.5">${_receiptHours(workH)} work · ${_receiptHours(choreH)} chores</div>
+            <div class="text-[9px] font-mono text-sky-300">${escapeHtml(tier)}</div>
+            <div class="text-[9px] font-mono text-slate-500">Cap ${cap}</div>
+            <div class="text-[9px] font-mono ${spillTint}">${escapeHtml(spill)}</div>
+        </div>`;
+    }).join('');
 }

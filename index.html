@@ -1099,10 +1099,13 @@
                 </div>
                 <button type="button" onclick="closePayoffReceipt(event)" aria-label="Close payoff receipt" class="text-slate-400 hover:text-white text-sm font-black px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 shrink-0">✕</button>
             </div>
-            <div class="flex items-center justify-between gap-2 px-4 sm:px-5 py-2.5 border-b border-dashed border-slate-700/70 shrink-0">
-                <button type="button" id="payoff-receipt-prev" onclick="shiftPayoffReceiptMonth(-1, event)" class="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-700 text-[11px] font-extrabold transition-all">‹ Prev</button>
-                <span id="payoff-receipt-month-label" class="text-xs font-black font-mono text-amber-300 tracking-wide text-center min-w-0 truncate">—</span>
-                <button type="button" id="payoff-receipt-next" onclick="shiftPayoffReceiptMonth(1, event)" class="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-700 text-[11px] font-extrabold transition-all">Next ›</button>
+            <div class="px-4 sm:px-5 py-2.5 border-b border-dashed border-slate-700/70 shrink-0">
+                <div class="flex items-center justify-center gap-1.5">
+                    <button type="button" id="payoff-receipt-prev" onclick="shiftPayoffReceiptMonth(-1, event)" class="payoff-receipt-nav-btn" aria-label="Previous statement month" title="Previous month">‹</button>
+                    <select id="payoff-receipt-month-select" onchange="selectPayoffReceiptMonth(this.value, event)" class="payoff-receipt-month-select" aria-label="Statement month" title="Switch statement month"></select>
+                    <button type="button" id="payoff-receipt-next" onclick="shiftPayoffReceiptMonth(1, event)" class="payoff-receipt-nav-btn" aria-label="Next statement month" title="Next month">›</button>
+                </div>
+                <p id="payoff-receipt-month-range" class="text-[10px] font-mono text-slate-500 text-center mt-1.5 truncate">—</p>
             </div>
             <div id="payoff-receipt-body" class="p-4 sm:p-5 overflow-y-auto custom-scroll"></div>
         </div>
