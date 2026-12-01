@@ -1088,7 +1088,7 @@
 
     <!-- END-OF-MONTH PAYOFF RECEIPT MODAL -->
     <div id="payoff-receipt-modal" role="dialog" aria-modal="true" aria-label="Monthly payoff receipt" aria-hidden="true" onclick="if(event.target===this) closePayoffReceipt(event)" class="fixed inset-0 bg-slate-950/85 backdrop-blur-md flex items-center justify-center z-50 hidden p-4">
-        <div class="payoff-receipt-sheet w-full max-w-lg rounded-2xl flex flex-col max-h-[92vh]">
+        <div id="payoff-receipt-sheet" class="payoff-receipt-sheet w-full max-w-lg rounded-2xl flex flex-col max-h-[92vh]">
             <div class="flex items-center justify-between gap-2 px-4 sm:px-5 pt-4 pb-3 border-b border-slate-800/80 shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
                     <span class="text-xl">🧾</span>
@@ -1107,7 +1107,19 @@
                 </div>
                 <p id="payoff-receipt-month-range" class="text-[10px] font-mono text-slate-500 text-center mt-1.5 truncate">—</p>
             </div>
-            <div id="payoff-receipt-body" class="p-4 sm:p-5 overflow-y-auto custom-scroll"></div>
+            <div id="payoff-receipt-body" class="p-4 sm:p-5 overflow-y-auto custom-scroll flex-1 min-h-0"></div>
+            <div class="receipt-settlement-footer shrink-0 px-4 sm:px-5 py-3 border-t border-dashed border-slate-700/70">
+                <div class="flex items-center justify-between gap-3">
+                    <div class="min-w-0">
+                        <div class="text-[9px] font-black uppercase tracking-widest text-slate-500">Settlement</div>
+                        <div id="payoff-receipt-paid-meta" class="text-[10px] font-mono text-slate-500 mt-0.5 truncate">Unsettled</div>
+                    </div>
+                    <button type="button" id="payoff-receipt-paid-toggle" role="switch" aria-checked="false" aria-label="Mark statement as paid" title="Mark this month as paid" onclick="togglePayoffReceiptPaid(event)" class="receipt-paid-toggle">
+                        <span id="payoff-receipt-paid-toggle-label" class="whitespace-nowrap">Mark as Paid</span>
+                        <span class="receipt-paid-toggle-track"><span class="receipt-paid-toggle-thumb"></span></span>
+                    </button>
+                </div>
+            </div>
         </div>
     </div>
 

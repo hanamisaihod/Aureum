@@ -16,6 +16,91 @@ const RECEIPT_MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
 let payoffReceiptYear = null;
 let payoffReceiptMonth = null;
 
+// ---------------------------------------------------------------------------
+// Shared per-month settlement state — Firestore: receiptSettlements/{YYYY-MM}
+// ---------------------------------------------------------------------------
+// One lightweight document per calendar month (NOT per user) so North and Cream
+// always read the same settlement: `paid`, `paidAt`, `markedBy`. The collection
+// is separate from `logs`, `settings`, and the Constellation collections.
+let receiptSettlementsCache = {};
+let receiptSettlementsUnsubscribe = null;
+let receiptSettlementPendingKey = null;
+
+/** Firestore document id for a month, e.g. `2026-11` (one-based, zero padded). */
+function _receiptSettlementKey(year, month) {
+    return `${year}-${String(month + 1).padStart(2, '0')}`;
+}
+
+/** Parses `2026-11` back into `{year, month}` (month is zero-based). */
+function _receiptParseSettlementKey(key) {
+    const match = /^(\d{4})-(\d{1,2})$/.exec(String(key || ''));
+    if (!match) return null;
+    const year = parseInt(match[1], 10);
+    const month = parseInt(match[2], 10) - 1;
+    if (!Number.isFinite(year) || month < 0 || month > 11) return null;
+    return { year, month };
+}
+
+function _receiptSettlementRecord(year, month) {
+    const rec = receiptSettlementsCache[_receiptSettlementKey(year, month)];
+    return rec && typeof rec === 'object' ? rec : null;
+}
+
+function _receiptIsSettlementPaid(year, month) {
+    const rec = _receiptSettlementRecord(year, month);
+    return !!(rec && rec.paid === true);
+}
+
+/** `Dec 1, 2026` for an ISO string, epoch ms, Date, or Firestore Timestamp. */
+function _receiptPaidDateLabel(value) {
+    if (value === null || value === undefined || value === '') return '';
+    let d = null;
+    if (typeof value === 'string' || typeof value === 'number') d = new Date(value);
+    else if (typeof value.toDate === 'function') d = value.toDate();
+    else if (typeof value.getTime === 'function') d = value;
+    if (!d || typeof d.getTime !== 'function' || isNaN(d.getTime())) return '';
+    return `${RECEIPT_MONTH_ABBR[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+}
+
+/** Soft, warm confirmation chime (existing Aureum Web Audio synth). */
+function _receiptPlaySettleChime() {
+    if (typeof playReceiptSettleChime === 'function') {
+        playReceiptSettleChime();
+        return;
+    }
+    // Older bundles without the dedicated chime still get the save tone.
+    if (typeof playTone === 'function') playTone('save');
+}
+
+/**
+ * Real-time listener for the shared settlement collection. Keeps the modal's
+ * toggle, stamp, and dropdown ✓ indicators in sync for both partners without
+ * touching the logs / settings / Constellation listeners.
+ */
+function initReceiptSettlementsListener() {
+    if (receiptSettlementsUnsubscribe) stopReceiptSettlementsListener();
+    if (typeof db === 'undefined' || !db) return;
+    try {
+        receiptSettlementsUnsubscribe = db.collection('receiptSettlements').onSnapshot(snapshot => {
+            const next = {};
+            snapshot.forEach(doc => {
+                const data = typeof doc.data === 'function' ? doc.data() : null;
+                if (data && typeof data === 'object') next[doc.id] = data;
+            });
+            receiptSettlementsCache = next;
+            refreshPayoffReceipt();
+        }, () => {});
+    } catch (e) {
+        receiptSettlementsUnsubscribe = null;
+    }
+}
+
+function stopReceiptSettlementsListener() {
+    if (!receiptSettlementsUnsubscribe) return;
+    try { receiptSettlementsUnsubscribe(); } catch (e) {}
+    receiptSettlementsUnsubscribe = null;
+}
+
 function _receiptSettingsFor(user) {
     if (!user) return userSettings || {};
     if (user === loggedInUser) return userSettings || {};
@@ -121,9 +206,11 @@ function getPayoffReceiptMonthOptions(now) {
     const prev = new Date(currentYear, currentMonth - 1, 1);
     add(prev.getFullYear(), prev.getMonth());
 
-    // Earlier months that actually carry logged work or chores. The current
-    // month is already first, so anything at/after it is skipped here.
-    const loggedMonths = [];
+    // Earlier months that carry logged work or chores, plus any earlier month
+    // already settled in the shared collection (so a settled statement stays
+    // reachable even if its logs are later edited away). The current month is
+    // already first, so anything at/after it is skipped here.
+    const earlierMonths = [];
     _receiptAllLogs().forEach(log => {
         if (!log || (log.type !== 'work' && log.type !== 'chore')) return;
         const d = getLogDate(log);
@@ -131,12 +218,23 @@ function getPayoffReceiptMonthOptions(now) {
         const year = d.getFullYear();
         const month = d.getMonth();
         if (year > currentYear || (year === currentYear && month >= currentMonth)) return;
-        loggedMonths.push({ year, month });
+        earlierMonths.push({ year, month });
     });
-    loggedMonths.sort((a, b) => (b.year * 12 + b.month) - (a.year * 12 + a.month));
-    loggedMonths.forEach(entry => add(entry.year, entry.month));
+    Object.keys(receiptSettlementsCache || {}).forEach(key => {
+        if (!_receiptIsSettlementPaidRecord(receiptSettlementsCache[key])) return;
+        const parsed = _receiptParseSettlementKey(key);
+        if (!parsed) return;
+        if (parsed.year > currentYear || (parsed.year === currentYear && parsed.month >= currentMonth)) return;
+        earlierMonths.push(parsed);
+    });
+    earlierMonths.sort((a, b) => (b.year * 12 + b.month) - (a.year * 12 + a.month));
+    earlierMonths.forEach(entry => add(entry.year, entry.month));
 
     return options;
+}
+
+function _receiptIsSettlementPaidRecord(rec) {
+    return !!(rec && typeof rec === 'object' && rec.paid === true);
 }
 
 function _receiptMonthLoggedHours(year, month, logs) {
@@ -151,10 +249,10 @@ function _receiptMonthLoggedHours(year, month, logs) {
 
 /**
  * Opening period for the receipt. During the first 5 days of a new month, if
- * the fresh month has no logged hours yet while the previous month does, the
- * statement opens on last month so closing it out takes zero extra clicks.
- * Outside that window (or when the current month already has logs) it opens on
- * the current calendar month.
+ * the fresh month has no logged hours yet while the previous month does AND
+ * that previous month is still unsettled, the statement opens on last month so
+ * closing it out takes zero extra clicks. Once last month is marked paid the
+ * default returns to the current calendar month.
  *
  * @param {Date} [now] - Optional reference date (tests / deterministic renders)
  * @returns {{year: number, month: number}}
@@ -169,7 +267,8 @@ function resolvePayoffReceiptDefaultPeriod(now) {
         const prevMonth = prev.getMonth();
         const logs = _receiptAllLogs();
         if (_receiptMonthLoggedHours(year, month, logs) <= 0
-            && _receiptMonthLoggedHours(prevYear, prevMonth, logs) > 0) {
+            && _receiptMonthLoggedHours(prevYear, prevMonth, logs) > 0
+            && !_receiptIsSettlementPaid(prevYear, prevMonth)) {
             return { year: prevYear, month: prevMonth };
         }
     }
@@ -218,11 +317,16 @@ function updatePayoffReceiptButtonState() {
     const now = new Date();
     const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const daysLeft = lastDay - now.getDate();
-    const isDue = daysLeft <= 2; // final 3 calendar days (e.g. 29th-31st or 28th-30th)
+    // A settled month is closed out, so it never nags with the due pulse.
+    const settled = _receiptIsSettlementPaid(now.getFullYear(), now.getMonth());
+    const isDue = !settled && daysLeft <= 2; // final 3 calendar days (e.g. 29th-31st or 28th-30th)
     btn.classList.toggle('is-due', isDue);
-    btn.title = isDue
-        ? `Month closes in ${daysLeft + 1} day${daysLeft === 0 ? '' : 's'} — generate the payoff receipt`
-        : 'Generate your monthly payoff receipt';
+    btn.classList.toggle('is-settled', settled);
+    btn.title = settled
+        ? 'This month is marked paid — open the receipt to review or undo'
+        : (isDue
+            ? `Month closes in ${daysLeft + 1} day${daysLeft === 0 ? '' : 's'} — generate the payoff receipt`
+            : 'Generate your monthly payoff receipt');
     const badge = $('payoff-receipt-due-badge');
     if (badge) {
         badge.classList.toggle('hidden', !isDue);
@@ -305,6 +409,123 @@ function refreshPayoffReceipt() {
     updatePayoffReceiptButtonState();
     const modal = $('payoff-receipt-modal');
     if (modal && !modal.classList.contains('hidden')) renderPayoffReceipt();
+}
+
+// ---------------------------------------------------------------------------
+// Paid toggle — shared settlement for the month on screen
+// ---------------------------------------------------------------------------
+
+/**
+ * Paints the footer switch, the `PAID ✓` stamp, the settled date, and the
+ * card's settled accent for the selected month. Pure DOM sync: every value
+ * comes from the shared settlement cache, never a per-user field.
+ */
+function _renderPayoffReceiptSettlement(year, month) {
+    const paid = _receiptIsSettlementPaid(year, month);
+    const key = _receiptSettlementKey(year, month);
+    const isPending = receiptSettlementPendingKey === key;
+    const monthLabel = _receiptPeriodLabel(year, month);
+
+    const sheet = $('payoff-receipt-sheet');
+    if (sheet) sheet.classList.toggle('is-settled', paid);
+
+    const toggle = $('payoff-receipt-paid-toggle');
+    if (toggle) {
+        toggle.setAttribute('aria-checked', String(paid));
+        toggle.classList.toggle('is-paid', paid);
+        toggle.classList.toggle('is-saving', isPending);
+        toggle.disabled = isPending;
+        toggle.title = paid ? 'Undo settlement' : 'Mark this month as paid';
+        toggle.setAttribute('aria-label', paid
+            ? `${monthLabel} statement is paid. Switch to unpaid.`
+            : `Mark the ${monthLabel} statement as paid`);
+        const labelEl = $('payoff-receipt-paid-toggle-label');
+        if (labelEl) {
+            const nextLabel = paid ? 'Settled' : 'Mark as Paid';
+            if (labelEl.innerText !== nextLabel) labelEl.innerText = nextLabel;
+        }
+    }
+
+    const meta = $('payoff-receipt-paid-meta');
+    if (meta) {
+        if (paid) {
+            const record = _receiptSettlementRecord(year, month);
+            const dateLabel = _receiptPaidDateLabel(record && record.paidAt);
+            const markup = `<span class="receipt-paid-stamp">PAID ✓</span>`
+                + (dateLabel ? `<span class="receipt-paid-date">${escapeHtml(dateLabel)}</span>` : '');
+            if (meta.innerHTML !== markup) meta.innerHTML = markup;
+            meta.classList.remove('text-slate-500');
+            meta.classList.add('text-emerald-200');
+        } else {
+            if (meta.innerText !== 'Unsettled' || meta.innerHTML) {
+                meta.innerHTML = '';
+                meta.innerText = 'Unsettled';
+            }
+            meta.classList.remove('text-emerald-200');
+            meta.classList.add('text-slate-500');
+        }
+    }
+}
+
+/**
+ * Writes the shared settlement document for the month currently on screen.
+ * Both partners read the same `receiptSettlements/{YYYY-MM}` record, so a
+ * toggle here flips the stamp for North and Cream alike.
+ *
+ * @param {boolean} paid - target state
+ * @returns {Promise<void>}
+ */
+async function setPayoffReceiptPaid(paid) {
+    const active = _receiptActivePeriod();
+    const year = active.year;
+    const month = active.month;
+    const key = _receiptSettlementKey(year, month);
+    const nextPaid = !!paid;
+    if (receiptSettlementPendingKey === key) return;
+
+    const payload = {
+        paid: nextPaid,
+        paidAt: nextPaid ? new Date().toISOString() : null,
+        markedBy: (typeof loggedInUser !== 'undefined' && loggedInUser) ? loggedInUser : null
+    };
+    const previous = receiptSettlementsCache[key];
+
+    // The chime is tied to the user gesture: fire it the instant the switch
+    // goes ON, never on the reversal.
+    if (nextPaid) _receiptPlaySettleChime();
+
+    // Optimistic paint so the switch and stamp move with the click, then the
+    // snapshot listener reconciles with Firestore.
+    receiptSettlementsCache[key] = { ...(previous || {}), ...payload };
+    receiptSettlementPendingKey = key;
+    const paintActive = () => {
+        // Always repaint the month on screen: the user may switch months while
+        // the write is still in flight.
+        const active2 = _receiptActivePeriod();
+        _renderPayoffReceiptSettlement(active2.year, active2.month);
+        _renderPayoffReceiptPeriodControls(active2.year, active2.month);
+    };
+    paintActive();
+
+    try {
+        if (typeof db === 'undefined' || !db) throw new Error('Firestore unavailable');
+        await db.collection('receiptSettlements').doc(key).set(payload, { merge: true });
+    } catch (err) {
+        // Revert the optimistic paint; the receipt must mirror Firestore.
+        if (previous === undefined) delete receiptSettlementsCache[key];
+        else receiptSettlementsCache[key] = previous;
+    } finally {
+        if (receiptSettlementPendingKey === key) receiptSettlementPendingKey = null;
+        paintActive();
+        updatePayoffReceiptButtonState();
+    }
+}
+
+/** Footer switch handler: flips the selected month's settlement state. */
+function togglePayoffReceiptPaid(e) {
+    if (e && e.stopPropagation) e.stopPropagation();
+    const active = _receiptActivePeriod();
+    return setPayoffReceiptPaid(!_receiptIsSettlementPaid(active.year, active.month));
 }
 
 document.addEventListener('keydown', e => {
@@ -418,16 +639,22 @@ function renderPayoffReceipt() {
     const month = payoffReceiptMonth === null ? now.getMonth() : payoffReceiptMonth;
     const data = computePayoffReceiptData(year, month);
 
+    // Keep the reader's scroll position: settlement snapshots re-render this
+    // body while the modal is open.
+    const scrollTop = body.scrollTop || 0;
     body.innerHTML = _buildPayoffReceiptHtml(data);
+    if (scrollTop > 0) body.scrollTop = scrollTop;
     _renderPayoffReceiptPeriodControls(year, month, data);
+    _renderPayoffReceiptSettlement(year, month);
 }
 
 /**
  * Syncs the compact period switcher with the statement on screen: the
  * `‹ Month Year ›` row, the month dropdown, and the date-range caption.
- * Everything is derived from the logs already in memory — the dropdown offers
- * the current calendar month, the month before it, and any earlier month with
- * logged work/chores (newest first).
+ * Months come from the logs already in memory — the current calendar month, the
+ * month before it, every earlier month with logged work/chores, and any earlier
+ * month already settled in the shared collection (newest first). A trailing ✓
+ * marks the settled months.
  */
 function _renderPayoffReceiptPeriodControls(year, month, data) {
     const activeKey = _receiptPeriodKey(year, month);
@@ -435,18 +662,26 @@ function _renderPayoffReceiptPeriodControls(year, month, data) {
 
     // Guard: keep a matching option even if the chosen period is not in the
     // offered list, so the dropdown never silently shows a different month.
-    const dropdown = periods.map(p => ({ key: p.key, label: p.label }));
+    const dropdown = periods.map(p => ({ key: p.key, year: p.year, month: p.month, label: p.label }));
     if (!dropdown.some(p => p.key === activeKey)) {
         dropdown.unshift({
             key: activeKey,
+            year,
+            month,
             label: (data && data.monthTitle) || _receiptPeriodLabel(year, month)
         });
     }
 
     const select = $('payoff-receipt-month-select');
     if (select) {
+        // A trailing ✓ marks months already settled in the shared collection,
+        // so paid vs. unpaid statements stay scannable at a glance.
         const markup = dropdown
-            .map(p => `<option value="${p.key}">${escapeHtml(p.label)}</option>`)
+            .map(p => {
+                const paid = _receiptIsSettlementPaid(p.year, p.month);
+                const label = paid ? `${p.label} ✓` : p.label;
+                return `<option value="${p.key}">${escapeHtml(label)}</option>`;
+            })
             .join('');
         // Only touch the DOM when the option set actually changed so an open
         // dropdown (and its focus) survives the periodic live refresh.

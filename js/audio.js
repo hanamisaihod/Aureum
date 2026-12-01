@@ -188,6 +188,29 @@ function playTone(type){
     }catch(e){}
 }
 
+/**
+ * Soft, warm two-note confirmation chime for the Payoff Receipt's paid toggle.
+ * Built on the shared Aureum synth context: sine partials at low gain with a
+ * short bell-like decay, so it reads as a gentle "closed out" cue.
+ */
+function playReceiptSettleChime(){
+    if(audioMuted)return;
+    try{
+        const c=getAudioContext(),now=c.currentTime;
+        const notes=[523.25,783.99]; // C5 + G5 — open, warm fifth
+        notes.forEach((freq,idx)=>{
+            const o=c.createOscillator(),g=c.createGain();
+            const start=now+idx*0.09;
+            o.type='sine';o.frequency.setValueAtTime(freq,start);
+            g.gain.setValueAtTime(0.001,start);
+            g.gain.linearRampToValueAtTime(idx===0?0.16:0.09,start+0.03);
+            g.gain.exponentialRampToValueAtTime(0.0001,start+1.6);
+            o.connect(g);g.connect(c.destination);
+            o.start(start);o.stop(start+1.6);
+        });
+    }catch(e){}
+}
+
 function requestNotificationPermission(){if("Notification"in window&&Notification.permission==="default")Notification.requestPermission()}
 function triggerDesktopNotification(t,b){if("Notification"in window&&Notification.permission==="granted")new Notification(t,{body:b,icon:"https://fav.farm/✨"})}
 async function toggleAudioMute(){

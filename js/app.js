@@ -12,6 +12,7 @@ auth.onAuthStateChanged(async u=>{
         // Paint the Constellation sidebar from the per-user local cache first.
         if(typeof constellationSeedSettingsFromCache==='function')constellationSeedSettingsFromCache(loggedInUser);
         initDuoHUDListeners();
+        if(typeof initReceiptSettlementsListener==='function')initReceiptSettlementsListener();
         if(typeof initHudInfoPopup==='function')initHudInfoPopup();
         initRealtimeSettingsListener();initGlobalHeaderGlowListener();
         if(typeof initGuildActivityFeedListener==='function')initGuildActivityFeedListener();
@@ -23,6 +24,9 @@ auth.onAuthStateChanged(async u=>{
     }else{
         if(typeof restoreDefaultDocumentTitle==='function')restoreDefaultDocumentTitle();
         if(typeof constellationTeardown==='function')constellationTeardown(false);
+        // Drop the shared settlement listener with the session; the cache stays
+        // so the receipt can still paint the last known status on next sign-in.
+        if(typeof stopReceiptSettlementsListener==='function')stopReceiptSettlementsListener();
         if(modal)modal.classList.remove('hidden');
         if(app)app.classList.add('hidden');
     }
