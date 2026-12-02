@@ -18,20 +18,20 @@ const CONSTELLATION_STAGE_META = Object.freeze([
 
 const CONSTELLATION_ACCENTS = Object.freeze(['gold', 'sky', 'emerald', 'rose', 'violet', 'teal']);
 const CONSTELLATION_MAX_PINNED = 2;
-const CONSTELLATION_CARD_WIDTH = 148;
-const CONSTELLATION_CARD_HEIGHT = 148;
+const CONSTELLATION_CARD_WIDTH = 176;
+const CONSTELLATION_CARD_HEIGHT = 176;
 const CONSTELLATION_HOLD_GRACE_MS = 140;
 const CONSTELLATION_HOLD_TOTAL_MS = 1000;
 const CONSTELLATION_HOLD_FILL_MS = CONSTELLATION_HOLD_TOTAL_MS - CONSTELLATION_HOLD_GRACE_MS;
 const CONSTELLATION_HOLD_DRIFT_PX = 6;      // early drag cancels the hold
 const CONSTELLATION_PAN_THRESHOLD_PX = 6;   // movement that starts a canvas pan
-const CONSTELLATION_TARGET_RADIUS = 92;
-const CONSTELLATION_ROOT_TARGET_RADIUS = 88;
+const CONSTELLATION_TARGET_RADIUS = 100;
+const CONSTELLATION_ROOT_TARGET_RADIUS = 96;
 const CONSTELLATION_HOLD_RING_RADIUS = 76;
 const CONSTELLATION_HOLD_RING_CIRCUMFERENCE = 477.5;
-const CONSTELLATION_CORE_RADIUS = 180;   // inner core ring (multiple roots)
-const CONSTELLATION_RING_BASE = 200;     // first orbital ring
-const CONSTELLATION_RING_GAP = 230;      // distance between concentric rings
+const CONSTELLATION_CORE_RADIUS = 204;   // inner core ring (multiple roots)
+const CONSTELLATION_RING_BASE = 228;     // first orbital ring
+const CONSTELLATION_RING_GAP = 256;      // distance between concentric rings
 const CONSTELLATION_PADDING = 110;
 const CONSTELLATION_ZOOM_MIN = 0.4;
 const CONSTELLATION_ZOOM_MAX = 1.6;
@@ -194,6 +194,39 @@ function constellationComputeStats(nodes, domainId) {
         });
     });
     return stats;
+}
+
+/**
+ * Focus Mode's left-panel readout — mastery, lineage and recency for one node,
+ * derived purely from node documents so it stays unit-testable.
+ *
+ * @param {object} node the focused node
+ * @param {Array<object>} [allNodes] every node in the map (for children/parent)
+ * @returns {{stage:number, masteryDone:number, masteryTotal:number,
+ *            masteryPercent:number, children:number, milestones:number,
+ *            lastTouched:string|null, parentId:string|null, parentTitle:string}}
+ */
+function constellationFocusSummary(node, allNodes) {
+    const doc = (node && typeof node === 'object') ? node : {};
+    const list = (Array.isArray(allNodes) ? allNodes : []).filter(entry => entry && entry.id);
+    const checklist = Array.isArray(doc.checklist) ? doc.checklist : [];
+    const masteryTotal = checklist.length;
+    const masteryDone = checklist.filter(item => item && item.done).length;
+    const milestones = Array.isArray(doc.milestones) ? doc.milestones : [];
+    const children = list.filter(entry => entry.id !== doc.id && entry.parentId === doc.id
+        && (!doc.domainId || entry.domainId === doc.domainId)).length;
+    const parent = doc.parentId ? (list.find(entry => entry.id === doc.parentId) || null) : null;
+    return {
+        stage: constellationNormalizeStage(doc.stage),
+        masteryDone,
+        masteryTotal,
+        masteryPercent: masteryTotal ? Math.round((masteryDone / masteryTotal) * 100) : 0,
+        children,
+        milestones: milestones.length,
+        lastTouched: _constellationToIso(doc.updatedAt) || _constellationToIso(doc.createdAt),
+        parentId: parent ? parent.id : null,
+        parentTitle: parent ? String(parent.title || '').trim() : ''
+    };
 }
 
 /**
@@ -655,6 +688,19 @@ function constellationFormatDate(value) {
         return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
     } catch (e) {
         return date.toDateString();
+    }
+}
+
+/** Compact `Dec 1` stamp for the tight Focus Mode stat cells and timeline. */
+function _constellationShortDate(value) {
+    const iso = _constellationToIso(value);
+    if (!iso) return '—';
+    const date = new Date(iso);
+    if (isNaN(date.getTime())) return '—';
+    try {
+        return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    } catch (e) {
+        return iso.slice(0, 10);
     }
 }
 
@@ -2994,15 +3040,15 @@ function constellationJumpToNode(nodeId) {
 const CONSTELLATION_FOCUS_SIDE = 16;
 const CONSTELLATION_FOCUS_TOP = 76;
 const CONSTELLATION_FOCUS_BOTTOM = 24;
-const CONSTELLATION_FOCUS_WIDTH_MIN = 290;
-const CONSTELLATION_FOCUS_WIDTH_MAX = 370;
+const CONSTELLATION_FOCUS_WIDTH_MIN = 320;
+const CONSTELLATION_FOCUS_WIDTH_MAX = 430;
 
-/** Mirrors the CSS `clamp(290px, 25vw, 370px)` panel width. */
+/** Mirrors the CSS `clamp(320px, 27vw, 430px)` panel width. */
 function _constellationFocusPanelWidth() {
     const viewport = _constellationViewport();
     const width = (viewport && viewport.clientWidth) ? viewport.clientWidth
         : (typeof window !== 'undefined' ? window.innerWidth : 1280);
-    return Math.round(_constellationClamp(width * 0.25, CONSTELLATION_FOCUS_WIDTH_MIN, CONSTELLATION_FOCUS_WIDTH_MAX));
+    return Math.round(_constellationClamp(width * 0.27, CONSTELLATION_FOCUS_WIDTH_MIN, CONSTELLATION_FOCUS_WIDTH_MAX));
 }
 
 /** The open rectangle between both panels, in viewport pixels. */
@@ -3089,31 +3135,106 @@ function _constellationTrapsRows(text) {
     }).join('')}</div>`;
 }
 
-/** Left panel — identity, stage pill, pin/edit/close and the core-rule callout. */
+/**
+ * Left panel — identity, stage track, mastery meter, lineage and the timeline.
+ * The right panel owns the teaching content, so this side answers "what is
+ * this, how far along is it, and where does it sit in the map".
+ */
 function _constellationFocusIdentity(node) {
     const readOnly = _constellationReadOnly();
     const stage = constellationNormalizeStage(node.stage);
     const meta = constellationStageMeta(stage);
     const coreRule = String(node.coreRule || '').trim();
+    const summary = constellationFocusSummary(node, constellationState.nodes);
+    const domain = _constellationDomainById(node.domainId) || _constellationActiveDomain();
+    const milestones = _constellationSortedMilestones(node);
 
-    return `<div class="constellation-focus-bar">
-        <span class="constellation-stage-pill stage-${stage}">${meta.name}</span>
-        ${readOnly ? '' : `<button type="button" class="constellation-icon-btn ${node.pinned ? 'is-pinned' : ''}" onclick="constellationTogglePin()" aria-pressed="${node.pinned}" aria-label="Pin">${node.pinned ? '✦' : '☆'}</button>
-        <button type="button" class="constellation-edit-btn" onclick="constellationBeginEdit()">Edit</button>`}
-        <button type="button" class="constellation-icon-btn constellation-focus-close" onclick="constellationExitFocus(event)" aria-label="Close">✕</button>
-    </div>
-    <h2 class="constellation-focus-title">${escapeHtml(node.title)}</h2>
-    ${coreRule ? `<div class="constellation-core-callout constellation-focus-rule"><p class="constellation-core-rule">${escapeHtml(coreRule)}</p></div>` : ''}`;
+    const stagePips = CONSTELLATION_STAGE_META.map(entry => {
+        const classes = ['constellation-focus-pip'];
+        if (entry.stage < stage) classes.push('is-lit');
+        if (entry.stage === stage) classes.push('is-current');
+        return `<span class="${classes.join(' ')}" data-stage="${entry.stage}" title="${escapeHtml(entry.name)}"></span>`;
+    }).join('');
+    const trackHtml = `<div class="constellation-focus-track" role="img" aria-label="Stage ${stage} of ${CONSTELLATION_STAGE_META.length} — ${escapeHtml(meta.name)}">${stagePips}</div>`;
+
+    const meterHtml = summary.masteryTotal
+        ? `<div class="constellation-focus-meter">
+            <div class="constellation-focus-meter-head">
+                <span>Mastery</span>
+                <span class="constellation-focus-meter-value">${summary.masteryDone} / ${summary.masteryTotal}</span>
+            </div>
+            <div class="constellation-focus-meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${summary.masteryPercent}" aria-label="Mastery progress">
+                <span class="constellation-focus-meter-fill" style="width:${summary.masteryPercent}%"></span>
+            </div>
+        </div>`
+        : `<div class="constellation-focus-meter">
+            <div class="constellation-focus-meter-head"><span>Mastery</span></div>
+            <p class="constellation-focus-meter-note">No mastery criteria yet.</p>
+        </div>`;
+
+    const statsHtml = `<div class="constellation-focus-stats">
+        <div class="constellation-focus-stat">
+            <span class="constellation-focus-stat-value">${summary.children}</span>
+            <span class="constellation-focus-stat-label">Children</span>
+        </div>
+        <div class="constellation-focus-stat">
+            <span class="constellation-focus-stat-value">${summary.milestones}</span>
+            <span class="constellation-focus-stat-label">Milestones</span>
+        </div>
+        <div class="constellation-focus-stat">
+            <span class="constellation-focus-stat-value">${escapeHtml(_constellationShortDate(summary.lastTouched))}</span>
+            <span class="constellation-focus-stat-label">Last touch</span>
+        </div>
+    </div>`;
+
+    const domainRow = domain
+        ? `<div class="constellation-focus-context-row" style="--constellation-accent:${_constellationAccentColor(domain.accentColor)}">
+            <span class="constellation-focus-domain-dot" aria-hidden="true"></span>
+            <span class="constellation-focus-context-value">${escapeHtml(domain.name)}</span>
+        </div>`
+        : '';
+    const lineageRow = `<div class="constellation-focus-context-row">
+            <span class="constellation-focus-context-key">${summary.parentId ? 'Under' : 'Root'}</span>
+            <span class="constellation-focus-context-value">${escapeHtml(summary.parentTitle || 'Root breakthrough')}</span>
+        </div>`;
+    const contextHtml = `<div class="constellation-focus-context">${domainRow}${lineageRow}</div>`;
+
+    const timelineHtml = milestones.length
+        ? `<div class="constellation-focus-timeline">${milestones.slice(0, 6).map(item => {
+            const msStage = constellationNormalizeStage(item.stageReached || stage);
+            const note = String(item.note || '').trim() || 'Recorded';
+            return `<div class="constellation-focus-timeline-row">
+                <span class="constellation-focus-ms-date">${escapeHtml(_constellationShortDate(item.date))}</span>
+                <span class="constellation-focus-timeline-stage">${escapeHtml(constellationStageMeta(msStage).name)}</span>
+                <span class="constellation-focus-ms-note">${escapeHtml(note)}</span>
+            </div>`;
+        }).join('')}</div>`
+        : '';
+
+    return [
+        `<div class="constellation-focus-bar">
+            <span class="constellation-stage-pill stage-${stage}">${meta.name}</span>
+            ${readOnly ? '' : `<button type="button" class="constellation-icon-btn ${node.pinned ? 'is-pinned' : ''}" onclick="constellationTogglePin()" aria-pressed="${node.pinned}" aria-label="Pin">${node.pinned ? '✦' : '☆'}</button>
+            <button type="button" class="constellation-edit-btn" onclick="constellationBeginEdit()">Edit</button>`}
+            <button type="button" class="constellation-icon-btn constellation-focus-close" onclick="constellationExitFocus(event)" aria-label="Close">✕</button>
+        </div>`,
+        `<h2 class="constellation-focus-title">${escapeHtml(node.title)}</h2>`,
+        coreRule ? `<div class="constellation-core-callout constellation-focus-rule"><p class="constellation-core-rule">${escapeHtml(coreRule)}</p></div>` : '',
+        trackHtml,
+        meterHtml,
+        statsHtml,
+        contextHtml,
+        _constellationFocusSection('Timeline', timelineHtml)
+    ].join('');
 }
 
-/** Right panel — mechanics, live mastery, traps and recent proof. */
+/** Right panel — the teaching content: mechanics, mastery, traps and proof. */
 function _constellationFocusNotes(node) {
     const readOnly = _constellationReadOnly();
     const mechanics = String(node.mechanics || '').trim();
     const traps = String(node.trapsAndFixes || '').trim();
     const checklist = node.checklist || [];
     const milestones = _constellationSortedMilestones(node);
-    const notes = milestones.filter(item => String(item.note || '').trim()).slice(0, 3);
     const proofs = milestones.filter(item => item.imageDataUrl).slice(0, 4);
 
     const checklistHtml = checklist.length
@@ -3122,12 +3243,6 @@ function _constellationFocusNotes(node) {
                 <span class="constellation-check-text">${escapeHtml(item.text)}</span>
             </label>`).join('')}</div>`
         : '';
-    const milestoneHtml = notes.length
-        ? `<div class="constellation-focus-milestones">${notes.map(item => `<div class="constellation-focus-milestone">
-                <span class="constellation-focus-ms-date">${escapeHtml(constellationFormatDate(item.date))}</span>
-                <span class="constellation-focus-ms-note">${escapeHtml(item.note)}</span>
-            </div>`).join('')}</div>`
-        : '';
     const proofHtml = proofs.length
         ? `<div class="constellation-focus-thumbs">${proofs.map(item => `<button type="button" class="constellation-focus-thumb" onclick="openConstellationImage(${_constellationJsArg(node.id)}, ${_constellationJsArg(item.id)})" aria-label="Proof">
                 <img src="${item.imageDataUrl}" alt="" loading="lazy">
@@ -3135,11 +3250,11 @@ function _constellationFocusNotes(node) {
         : '';
 
     return [
-        '<div class="constellation-focus-bar is-end"><button type="button" class="constellation-icon-btn constellation-focus-close" onclick="constellationExitFocus(event)" aria-label="Close">✕</button></div>',
+        '<div class="constellation-focus-bar is-end"><span class="constellation-focus-label">Field notes</span><button type="button" class="constellation-icon-btn constellation-focus-close" onclick="constellationExitFocus(event)" aria-label="Close">✕</button></div>',
         _constellationFocusSection('Mechanics', mechanics ? `<p class="constellation-focus-prose">${escapeHtml(mechanics)}</p>` : ''),
         _constellationFocusSection('Mastery', checklistHtml),
         _constellationFocusSection('Traps', _constellationTrapsRows(traps)),
-        _constellationFocusSection('Milestones', `${milestoneHtml}${proofHtml}`)
+        _constellationFocusSection('Proof', proofHtml)
     ].join('');
 }
 
@@ -3267,6 +3382,10 @@ function _constellationEndPointer(event) {
 
 function _constellationOnWheel(event) {
     if (!constellationState.layout) return;
+    // Panels, the edit modal and the HUD own their own scrolling and inputs.
+    const target = event && event.target;
+    if (target && typeof target.closest === 'function'
+        && target.closest('.constellation-focus-panel, .constellation-drawer, .constellation-hud, .constellation-hud-cluster')) return;
     const rect = _constellationViewportRect();
     if (!rect) return;
     event.preventDefault();
@@ -4729,6 +4848,7 @@ if (typeof module !== 'undefined' && module.exports) {
         constellationNormalizeDomain,
         constellationNormalizeNode,
         constellationComputeStats,
+        constellationFocusSummary,
         CONSTELLATION_CORE_RADIUS,
         CONSTELLATION_RING_BASE,
         CONSTELLATION_RING_GAP,

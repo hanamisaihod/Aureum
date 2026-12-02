@@ -84,7 +84,7 @@ A denied write never fails silently: the switch reverts, a **"Settlement not sav
 
 The settlement map is streamed through `AureumStore.onActivityFeed(...)` in `js/firestore.js`, the same single listener that feeds the guild ticker — no module opens its own `activity_feed` subscription.
 
-Local assets are cache-busted with `?v=` in `index.html` (currently `2.1.4`); bump it together with `package.json` whenever a JS/CSS fix ships.
+Local assets are cache-busted with `?v=` in `index.html` (currently `2.1.5`); bump it together with `package.json` whenever a JS/CSS fix ships.
 
 ## Firestore Security Rules
 

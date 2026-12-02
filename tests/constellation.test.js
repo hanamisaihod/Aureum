@@ -12,6 +12,7 @@ const {
     constellationNormalizeDomain,
     constellationNormalizeNode,
     constellationComputeStats,
+    constellationFocusSummary,
     constellationComputeLayout,
     constellationEdgeLine,
     constellationBuildEdges,
@@ -110,9 +111,10 @@ test('clamps stages and resolves stage metadata', () => {
 });
 
 test('circular node geometry and hold timing stay in lockstep', () => {
-    // One square 148px card = a true circle in CSS; the layout reserves the same box.
-    assert.equal(CONSTELLATION_CARD_WIDTH, 148);
-    assert.equal(CONSTELLATION_CARD_HEIGHT, 148);
+    // One square 176px card = a true circle in CSS; the layout reserves the same
+    // box, and the hit button's 26px side padding keeps every text row inside it.
+    assert.equal(CONSTELLATION_CARD_WIDTH, 176);
+    assert.equal(CONSTELLATION_CARD_HEIGHT, 176);
 
     // 140ms grace, then the remaining 860ms fills the radial progress ring.
     assert.equal(CONSTELLATION_HOLD_GRACE_MS, 140);
@@ -482,6 +484,54 @@ test('computes progress counters and honours search + stage filters', () => {
     assert.equal(constellationNodeMatches(nodes[1], '', 'spark'), false);
     assert.equal(constellationNodeMatches(nodes[2], '', 'spark'), false);
     assert.equal(constellationNodeMatches(nodes[3], '', 'spark'), false);
+});
+
+test('focus summary feeds the left panel: mastery, branch, lineage and recency', () => {
+    const parent = node('root', null, { stage: 4, title: 'Foundations', updatedAt: '2026-11-03T08:00:00.000Z' });
+    const child = node('child', 'root', {
+        stage: 2,
+        title: 'Shadow study',
+        checklist: [
+            { id: 'c1', text: 'Block in', done: true },
+            { id: 'c2', text: 'Value pass', done: true },
+            { id: 'c3', text: 'Render', done: false }
+        ],
+        milestones: [
+            { id: 'm1', date: '2026-11-02T10:00:00.000Z', note: 'First pass' },
+            { id: 'm2', date: '2026-11-04T10:00:00.000Z', note: '' }
+        ],
+        createdAt: '2026-11-01T10:00:00.000Z',
+        updatedAt: null
+    });
+    const sibling = node('sibling', 'root');
+    const foreign = node('foreign', 'child', { domainId: 'domain_b' });
+
+    const summary = constellationFocusSummary(child, [parent, child, sibling, foreign]);
+    assert.equal(summary.stage, 2);
+    assert.equal(summary.masteryDone, 2);
+    assert.equal(summary.masteryTotal, 3);
+    assert.equal(summary.masteryPercent, 67);
+    assert.equal(summary.children, 0, 'children of another domain never count');
+    assert.equal(summary.milestones, 2);
+    assert.equal(summary.lastTouched, '2026-11-01T10:00:00.000Z', 'falls back to createdAt');
+    assert.equal(summary.parentId, 'root');
+    assert.equal(summary.parentTitle, 'Foundations');
+
+    const rootSummary = constellationFocusSummary(parent, [parent, child, sibling]);
+    assert.equal(rootSummary.parentId, null);
+    assert.equal(rootSummary.children, 2, 'only this domain’s children are counted');
+    assert.equal(rootSummary.masteryTotal, 0);
+    assert.equal(rootSummary.masteryPercent, 0);
+    assert.equal(rootSummary.lastTouched, '2026-11-03T08:00:00.000Z');
+
+    // Defensive: a missing node or list never throws.
+    const empty = constellationFocusSummary(null, null);
+    assert.equal(empty.stage, 1);
+    assert.equal(empty.children, 0);
+    assert.equal(empty.milestones, 0);
+    assert.equal(empty.masteryPercent, 0);
+    assert.equal(empty.lastTouched, null);
+    assert.equal(empty.parentId, null);
 });
 
 test('zoom slider maths scale around the viewport centre at 40%–160%', () => {
