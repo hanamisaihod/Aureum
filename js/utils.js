@@ -48,7 +48,7 @@ function getUserRole(userOrRole) {
     return (raw === 'cream' || raw === 'author') ? 'author' : 'illustrator';
 }
 
-const GOALS_TARGET_FIELD_IDS = ['setting-monthly-cash', 'setting-weekly-hrs', 'setting-daily-soft-cap', 'setting-bonus-cap'];
+const GOALS_TARGET_FIELD_IDS = ['setting-monthly-cash', 'setting-weekly-hrs', 'setting-bonus-cap'];
 
 // Right-Click Drag Window Scrolling & Hold Cleanup
 let isRightDragging = false;

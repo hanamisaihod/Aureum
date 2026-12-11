@@ -64,7 +64,7 @@ function createSandbox() {
     ids.forEach(id => { elements[id] = makeElement(id); });
     elements['chore-tier-track'].parentElement = makeElement('chore-tier-track-parent');
 
-    const settings = { monthlyCash: 1200, weeklyHours: 10, dailySoftCap: 4, maxBonusCapPct: 125, displayName: '', vaultedMonths: {} };
+    const settings = { monthlyCash: 1200, weeklyHours: 10, maxBonusCapPct: 125, displayName: '', vaultedMonths: {} };
     const thermostat = {
         state: 'STEADY_CRUISE', label: 'Steady', message: '', isCorrective: false, isPlaceholder: false,
         quickActions: [], recommendedPomo: null, explain: [], window: { windowDays: 7 },

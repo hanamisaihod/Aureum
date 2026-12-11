@@ -3,8 +3,8 @@
 // ============================================================================
 // One card, one category: every submit writes a `work` log straight to
 // db.collection('logs') using the same document shape as the Crucible form:
-//   work -> type, user, role, hours, normalHours, overCapHours, results,
-//           effort, points, reflectionText, timestamp
+//   work -> type, user, role, hours, results, effort, points, reflectionText,
+//           timestamp
 // Chores and workouts belong to the Sanctuary tab, so they are not duplicated
 // here. The duration box always starts at 0 and only moves in 15-minute steps;
 // banked Pomodoro focus enters the box only through an explicit action (the

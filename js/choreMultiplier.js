@@ -211,8 +211,8 @@ function _choreResolveMaxBonusRate(settings) {
 
 /**
  * Resolves a work log's earned points. Stored points win (they already encode
- * the quality/effort weighting and soft-cap split); legacy logs without points
- * fall back to the canonical hours × average rating formula.
+ * the quality/effort weighting); legacy logs without points fall back to the
+ * canonical hours × average rating formula.
  */
 function _choreWorkLogPoints(log) {
     const parsed = parseFloat(log.points);

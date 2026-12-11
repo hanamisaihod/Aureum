@@ -73,7 +73,6 @@ const THEME_PATTERN_COLORS = {
 
 const BADGE_CATALOG = [
     { id: 'work_1', tier: 'bronze', icon: '🌱', title: "Spark of Endeavor", desc: 'Log your very first work session.' },
-    { id: 'work_cap', tier: 'silver', icon: '🍵', title: 'Crucible Mastered', desc: 'Reach daily Soft Cap (4.0h) in a single day.' },
     { id: 'work_100', tier: 'gold', icon: '🎯', title: 'Century Ore', desc: 'Reach 100 total hours logged all-time.' },
     { id: 'work_1000', tier: 'titan', icon: '🏛️', title: "Alchemist's Vault", desc: 'Reach 1,000 total hours logged all-time.' },
     { id: 'work_10000', tier: 'aureum', icon: '👑', title: "Philosopher's Touch", desc: 'Reach 10,000 total hours logged all-time.' },

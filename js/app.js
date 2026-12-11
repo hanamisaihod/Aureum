@@ -143,7 +143,7 @@ function renderDuoHUDCards(){
 
         if($(`hud-hours-${u.toLowerCase()}`)){
             const hoursEl=$(`hud-hours-${u.toLowerCase()}`);
-            const summary=`${formatHours(duoPresenceData[u].hoursToday||0)}/${formatHours(s.dailySoftCap||4)}h`;
+            const summary=`${formatHours(duoPresenceData[u].hoursToday||0)}h`;
             const overflowing=!!(duoAllowance&&duoAllowance[u]&&duoAllowance[u].spilloverSent>0);
             hoursEl.innerHTML=overflowing
                 ?`${summary} <span class="text-slate-500/80">• Overflowing</span>`
@@ -161,6 +161,9 @@ function initRealtimeSettingsListener(){
         if(exists){
             if(loggedInUser===viewedUser){
                 userSettings={...userSettings,...data};
+                // Retired daily work cap: old documents may still carry the field.
+                // Dropping it on merge keeps state clean with no migration write.
+                if('dailySoftCap' in userSettings)delete userSettings.dailySoftCap;
                 if(typeof data.showMonthlyCodex==='boolean'){
                     userSettings.showMonthlyCodex=data.showMonthlyCodex;
                     try{localStorage.setItem('aureum_show_monthly_codex_v2',String(data.showMonthlyCodex))}catch(e){}
@@ -181,6 +184,7 @@ function initRealtimeSettingsListener(){
                 applyBackgroundPattern(userSettings.bgPattern,userSettings.bgOpacity);
             }else{
                 spectatorSettings={...data,showMonthlyCodex:Boolean(data.showMonthlyCodex===true)};
+                if('dailySoftCap' in spectatorSettings)delete spectatorSettings.dailySoftCap;
                 applyThemeToBody(userSettings.userTheme);
                 applyCursorToBody(userSettings.userCursor);
                 applyBackgroundPattern(userSettings.bgPattern,userSettings.bgOpacity);
@@ -570,7 +574,7 @@ function renderUserDataFromLogsCache(){
     if(typeof AureumStore==='undefined'||!AureumStore)return;
     // Already sorted newest-first by the store.
     const rawLogs=AureumStore.logsForUser(viewedUser);
-    let monthlyPoints=0,todayHours=0;
+    let monthlyPoints=0,todayHours=0,todaySessions=0;
     const now=new Date(),startToday=new Date(now.getFullYear(),now.getMonth(),now.getDate());
 
     for(let i=0;i<rawLogs.length;i++){
@@ -578,7 +582,7 @@ function renderUserDataFromLogsCache(){
         if(d.type!=='work')continue;
         const lDate=getLogDate(d);
         if(lDate.getFullYear()===now.getFullYear()&&lDate.getMonth()===now.getMonth())monthlyPoints+=(d.points||0);
-        if(lDate>=startToday)todayHours+=(d.hours||0);
+        if(lDate>=startToday){todayHours+=(d.hours||0);todaySessions++;}
     }
 
     currentTodayHoursLogged=todayHours;currentRawLogsCache=rawLogs;
@@ -594,7 +598,7 @@ function renderUserDataFromLogsCache(){
     // late chore-tier jumps and deleted logs can never leave it stale.
     const duoAllowance=computeDuoAllowanceSnapshot(now.getFullYear(),now.getMonth());
     const viewedSpillover=duoAllowance?(duoAllowance[viewedUser]||null):null;
-    const finalPayout=viewedSpillover?viewedSpillover.finalPayout:allowanceBreakdown.finalMonthlyAllowance,softCap=userSettings.dailySoftCap||4;
+    const finalPayout=viewedSpillover?viewedSpillover.finalPayout:allowanceBreakdown.finalMonthlyAllowance;
     const isVaulted=activeSettings.vaultedMonths?.[`${now.getFullYear()}-${now.getMonth()}`];
 
     const pEl=$('monthly-payout');
@@ -603,22 +607,14 @@ function renderUserDataFromLogsCache(){
     renderAllowanceMultiplierUI(allowanceBreakdown,viewedSpillover);
     if(typeof refreshPayoffReceipt==='function')refreshPayoffReceipt();
 
-    $('today-hours-label').innerText=`${formatHours(todayHours)} / ${formatHours(softCap)} hrs`;
-    $('daily-bar').style.width=`${Math.min((todayHours/softCap)*100,100)}%`;
-
-    const statusEl=$('daily-cap-status'),badge=$('milestone-2h-badge'),notice=$('work-form-softcap-notice'),yieldPill=$('allowance-yield-pill');
-    if(todayHours>=softCap){
-        statusEl.innerText="🍵 Soft Cap Active (25% Yield)";statusEl.className="text-xs font-semibold theme-accent-text";
-        badge.innerText="✨ Baseline Reached";badge.className="text-[10px] font-bold theme-accent-text";notice?.classList.remove('hidden');
-        yieldPill.innerText="🍵 Soft Cap";yieldPill.className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20";
-    }else if(todayHours>=2.0){
-        statusEl.innerText=`${formatHours(softCap-todayHours)} hrs remaining today`;statusEl.className="text-xs text-slate-400 font-medium";
-        badge.innerText="🎯 2.0h Reached!";badge.className="text-[10px] font-bold text-emerald-400";notice?.classList.add('hidden');
-        yieldPill.innerText="⚡ Standard";yieldPill.className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
-    }else{
-        statusEl.innerText=`${formatHours(softCap-todayHours)} hrs remaining today`;statusEl.className="text-xs text-slate-400 font-medium";
-        badge.innerText="2.0h Base";badge.className="text-[10px] font-semibold text-slate-500";notice?.classList.add('hidden');
-        yieldPill.innerText="⚡ Standard";yieldPill.className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
+    // Today's totals are progress-free: there is no daily cap, lockout or
+    // remaining-hours countdown anywhere in the Crucible HUD.
+    $('today-hours-label').innerText=`${formatHours(todayHours)} hrs`;
+    const todaySessionsEl=$('today-sessions-label');
+    if(todaySessionsEl){
+        todaySessionsEl.innerText=todaySessions>0
+            ?`${todaySessions} ${todaySessions===1?'session':'sessions'} logged today`
+            :'No sessions logged yet';
     }
 
     if(duoPresenceData[viewedUser]){

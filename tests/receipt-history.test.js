@@ -60,7 +60,7 @@ function createContext() {
         audioMuted: false,
         loggedInUser: 'North',
         viewedUser: 'North',
-        userSettings: { monthlyCash: 8000, weeklyHours: 10, maxBonusCapPct: 125, dailySoftCap: 4 },
+        userSettings: { monthlyCash: 8000, weeklyHours: 10, maxBonusCapPct: 125 },
         duoPresenceData: { North: { logs: [] }, Cream: { logs: [] } },
         currentRawLogsCache: [],
         globalAllLogsCache: [],

@@ -11,7 +11,10 @@
  * allowance deltas the UI uses for its confirmation toast.
  *
  * Shared by the Sanctuary/legacy form (`logWork`) and the inline Quick-Log
- * card so points, soft-cap split, and payout math can never drift apart.
+ * card so points and payout math can never drift apart.
+ *
+ * Every logged hour is worth its full quality/effort weight: the retired daily
+ * work cap no longer throttles or splits a session.
  *
  * @param {number|string} hours
  * @param {number|string} results - quality (1-5)
@@ -27,9 +30,8 @@ function buildWorkLogPayload(hours, results, effort, reflectionText){
     const R=Number.isFinite(parsedResults)?Math.max(1,Math.min(5,parsedResults)):3;
     const E=Number.isFinite(parsedEffort)?Math.max(1,Math.min(5,parsedEffort)):3;
     const note=(reflectionText||'').trim();
-    const softCap=userSettings.dailySoftCap||4,baseRate=(R+E)/2;
-    const normH=Math.min(T,Math.max(0,softCap-currentTodayHoursLogged)),overH=T-normH;
-    const pts=(normH*baseRate)+(overH*baseRate*0.25);
+    const baseRate=(R+E)/2;
+    const pts=T*baseRate;
     const targetPts=(userSettings.weeklyHours||10)*12,pointRate=targetPts>0?((userSettings.monthlyCash||8000)/targetPts):0;
     const maxCash=(userSettings.monthlyCash||8000)*((userSettings.maxBonusCapPct||125)/100);
 
@@ -56,8 +58,6 @@ function buildWorkLogPayload(hours, results, effort, reflectionText){
         user:loggedInUser,
         role:typeof getUserRole==='function'?getUserRole(loggedInUser):(loggedInUser==='Cream'?'author':'illustrator'),
         hours:T,
-        normalHours:normH,
-        overCapHours:overH,
         results:R,
         effort:E,
         points:pts,
@@ -216,7 +216,6 @@ function _chronicleRecordDetails(l){
         parts.push(formatActivityDuration(l.hours||0));
         parts.push(`Q${Math.max(1,Math.min(5,parseFloat(l.results)||3))}`);
         parts.push(`E${Math.max(1,Math.min(5,parseFloat(l.effort)||3))}`);
-        if((l.overCapHours||0)>0)parts.push('🍵 Soft Cap');
     }else if(l.type==='workout'){
         parts.push(formatActivityDuration(l.hours||0));
         parts.push(`Intensity ${Math.max(1,Math.min(5,parseInt(l.strain)||3))}`);
@@ -953,7 +952,7 @@ function _buildCodexReflectionCardHtml(standout, monthYearTitle) {
         </div>`;
 }
 
-function _buildCodexMilestonesCardHtml(monthYearTitle, peakFlowCount, stalwartCount, softCapDays, activeDaysCount, softCap, totalSanctuaryHours, unlockedBadgesCount, thermostat) {
+function _buildCodexMilestonesCardHtml(monthYearTitle, peakFlowCount, stalwartCount, activeDaysCount, totalFocusHours, totalSanctuaryHours, unlockedBadgesCount, thermostat) {
     const thermostatLabel = thermostat ? thermostat.label : '⏳ Warming Up';
     const thermostatMessage = thermostat ? thermostat.message : 'Thermostat engine unavailable for this snapshot.';
     return `
@@ -970,9 +969,9 @@ function _buildCodexMilestonesCardHtml(monthYearTitle, peakFlowCount, stalwartCo
                         <p class="text-[10px] text-slate-400 mt-0.5 leading-snug">Sessions achieving Level 4+ quality &amp; heavy focus endurance.</p>
                     </div>
                     <div class="p-3 rounded-xl bg-slate-900/85 border border-slate-800">
-                        <div class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">🍵 Crucible Pacing</div>
-                        <div class="text-xs font-bold text-slate-100 mt-1">${softCapDays} Soft-Cap Days • ${activeDaysCount} Active Days</div>
-                        <p class="text-[10px] text-slate-400 mt-0.5 leading-snug">Reached ${formatHours(softCap)}h daily soft cap ${softCapDays} ${softCapDays === 1 ? 'time' : 'times'} this period.</p>
+                        <div class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">📅 Consistent Rhythm</div>
+                        <div class="text-xs font-bold text-slate-100 mt-1">${activeDaysCount} Active Days • ${formatHours(totalFocusHours)}h Focus</div>
+                        <p class="text-[10px] text-slate-400 mt-0.5 leading-snug">Days with at least one logged entry this period.</p>
                     </div>
                     <div class="p-3 rounded-xl bg-slate-900/85 border border-slate-800">
                         <div class="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">🌡️ Habit Thermostat</div>
@@ -1059,14 +1058,11 @@ function renderMonthlyPerformanceCodex() {
     const qMeta = RATING_DATA.results[qRound - 1] || RATING_DATA.results[2];
     const eMeta = RATING_DATA.effort[eRound - 1] || RATING_DATA.effort[2];
 
-    const activeDaysSet = new Set(), dailyWorkHours = {};
+    const activeDaysSet = new Set();
     monthLogs.forEach(l => {
         const d = getLogDate(l), k = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
         activeDaysSet.add(k);
-        if (l.type === 'work') dailyWorkHours[k] = (dailyWorkHours[k] || 0) + (l.hours || 0);
     });
-    const softCap = activeSettings.dailySoftCap || 4;
-    const softCapDays = Object.values(dailyWorkHours).filter(h => h >= softCap).length;
     const standout = _selectMonthlyStandoutReflection(monthLogs, logsUpToPeriod);
     // The Codex thermostat describes the selected month (month-to-date while the
     // current month is selected), not the trailing 7 days. The comparison window
@@ -1098,7 +1094,7 @@ function renderMonthlyPerformanceCodex() {
         qMeta, avgQuality, qRound, peakFlowCount, eMeta, avgEffort, eRound, stalwartCount,
         balance: monthlyBalance,
         reflectionCardHtml: _buildCodexReflectionCardHtml(standout, monthYearTitle),
-        milestonesCardHtml: _buildCodexMilestonesCardHtml(monthYearTitle, peakFlowCount, stalwartCount, softCapDays, activeDaysSet.size, softCap, totalSanctuaryHours, (activeSettings.unlockedBadges || []).length, monthlyThermostat),
+        milestonesCardHtml: _buildCodexMilestonesCardHtml(monthYearTitle, peakFlowCount, stalwartCount, activeDaysSet.size, totalFocusHours, totalSanctuaryHours, (activeSettings.unlockedBadges || []).length, monthlyThermostat),
         // Chore-to-allowance multiplier breakdown
         choreMultiplier: { ...allowanceBreakdown, monthlyChoreHours }
     });

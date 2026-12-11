@@ -4,9 +4,13 @@
 
 function renderBadgeGrid(unlockedSet=new Set()){
     const gridEl=$('badge-grid');if(!gridEl)return;
-    $('badge-completion-count').innerText=`${unlockedSet.size} / ${BADGE_CATALOG.length}`;
+    // Ids from retired relics (the removed daily-cap badge) are ignored so a
+    // legacy settings document can never push the counter past the catalogue.
+    const owned=new Set();
+    Array.from(unlockedSet||[]).forEach(id=>{if(BADGE_CATALOG.some(b=>b.id===id))owned.add(id)});
+    $('badge-completion-count').innerText=`${owned.size} / ${BADGE_CATALOG.length}`;
     gridEl.innerHTML=BADGE_CATALOG.map(b=>{
-        const isUnlocked=unlockedSet.has(b.id);
+        const isUnlocked=owned.has(b.id);
         return `<div class="badge-card ${isUnlocked?'':'locked'} badge-tier-${b.tier} p-4 rounded-xl flex items-start gap-3 select-none"><div class="text-3xl p-2 bg-slate-900/80 rounded-xl border border-slate-700/60 shrink-0">${isUnlocked?b.icon:'🔒'}</div><div class="space-y-0.5"><div class="flex items-center gap-2"><span class="text-xs font-bold ${isUnlocked?'text-slate-100':'text-slate-400'}">${b.title}</span><span class="text-[9px] uppercase font-extrabold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">${b.tier}</span></div><p class="text-[11px] text-slate-400 leading-snug">${b.desc}</p></div></div>`;
     }).join('');
 }
@@ -27,12 +31,6 @@ async function evaluateBadges(logs,pRoundsList=[],targetUser=viewedUser){
     userSettings.unlockedBadges=userSettings.unlockedBadges||[];
     const unlockedSet=new Set(userSettings.unlockedBadges),newlyUnlocked=[];
     const workLogs=logs.filter(l=>l.type==='work'),totalWorkHours=workLogs.reduce((acc,l)=>acc+(l.hours||0),0);
-    const workHoursByDay={};
-    for(let i=0;i<workLogs.length;i++){
-        const l=workLogs[i];const d=getLogDate(l);
-        const key=`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-        workHoursByDay[key]=(workHoursByDay[key]||0)+(l.hours||0);
-    }
     const unlock=(id)=>{
         if(!unlockedSet.has(id)){
             unlockedSet.add(id);newlyUnlocked.push(id);
@@ -41,7 +39,6 @@ async function evaluateBadges(logs,pRoundsList=[],targetUser=viewedUser){
         }
     };
     if(workLogs.length>=1)unlock('work_1');
-    if(Object.values(workHoursByDay).some(dailyHrs=>dailyHrs>=(userSettings.dailySoftCap||4)))unlock('work_cap');
     if(totalWorkHours>=100)unlock('work_100');if(totalWorkHours>=1000)unlock('work_1000');if(totalWorkHours>=10000)unlock('work_10000');
     if(logs.some(l=>l.type==='workout'))unlock('workout_1');
     const choreLogs=logs.filter(l=>l.type==='chore'),totalChoreHours=choreLogs.reduce((acc,l)=>acc+(l.hours||0),0);

@@ -30,7 +30,7 @@ function createAppContext() {
         audioMuted: false,
         loggedInUser: 'North',
         viewedUser: 'North',
-        userSettings: { monthlyCash: 8000, weeklyHours: 10, maxBonusCapPct: 125, dailySoftCap: 4 },
+        userSettings: { monthlyCash: 8000, weeklyHours: 10, maxBonusCapPct: 125 },
         duoPresenceData: { North: { logs: [] }, Cream: { logs: [] } },
         currentRawLogsCache: [],
         globalAllLogsCache: [],
@@ -164,13 +164,24 @@ test('quick-log work payload keeps the canonical logs schema and points math', (
     assert.equal(built.payload.user, 'North');
     assert.equal(built.payload.role, 'illustrator');
     assert.equal(built.payload.hours, 2.5);
-    assert.equal(built.payload.normalHours, 2.5);
-    assert.equal(built.payload.overCapHours, 0);
+    // The retired daily work cap no longer splits a session into normal/over-cap
+    // hours, so those legacy fields are never written again.
+    assert.ok(!('normalHours' in built.payload));
+    assert.ok(!('overCapHours' in built.payload));
     assert.equal(built.payload.results, 4);
     assert.equal(built.payload.effort, 5);
     assert.equal(built.payload.points, 11.25); // 2.5h × ((4+5)/2)
     assert.equal(built.payload.reflectionText, 'crafted');
     assert.equal(built.payload.timestamp, 'SERVER_TS');
+});
+
+test('logging beyond four hours keeps its full points weight (no daily cap)', () => {
+    const context = createAppContext();
+    const built = vm.runInContext('buildWorkLogPayload(6, 4, 4, "")', context);
+
+    // 6h × ((4+4)/2) — the old 25% over-cap yield is gone.
+    assert.equal(built.payload.hours, 6);
+    assert.equal(built.payload.points, 24);
 });
 
 

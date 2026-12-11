@@ -85,3 +85,38 @@ test('one cache-bust version across index.html, package.json, and README.md', ()
     assert.equal(pkg.version, unique[0], 'package.json carries the same version');
     assert.ok(readme.includes(`currently \`${unique[0]}\``), 'README documents the same version');
 });
+
+test('the retired daily work cap leaves no UI, settings or state hooks behind', () => {
+    const html = read('index.html');
+    const settings = read('js/settings.js');
+    const state = read('js/state.js');
+    const ledger = read('js/ledger.js');
+    const badges = read('js/badges.js');
+    const effects = read('js/effects.js');
+
+    // No cap card, bar, countdown, course-yield pill or Quick-Log warning.
+    [
+        'daily-cap-status',
+        'daily-bar',
+        'milestone-2h-badge',
+        'work-form-softcap-notice',
+        'allowance-yield-pill',
+        'setting-daily-soft-cap',
+        'Work Cap',
+        'Daily Soft Cap',
+        'remaining today',
+        'soft cap'
+    ].forEach(token => {
+        assert.ok(!html.toLowerCase().includes(token.toLowerCase()), `index.html must not render "${token}"`);
+    });
+
+    // Forge no longer reads, writes or resets the retired setting.
+    assert.ok(!settings.includes('dailySoftCap'), 'Forge settings never touch dailySoftCap');
+    assert.ok(!/dailySoftCap\s*:/.test(state), 'no default daily-cap state is seeded');
+    assert.ok(!ledger.includes('dailySoftCap'), 'points math no longer consults a daily cap');
+    assert.ok(!badges.includes('dailySoftCap'), 'no relic keyed to the retired cap');
+    assert.ok(!effects.includes('dailySoftCap'), 'avatar glow no longer reads the cap');
+
+    // Old documents stay readable: the legacy field is tolerated, never required.
+    assert.match(read('js/app.js'), /delete userSettings\.dailySoftCap;/, 'the legacy field is dropped on merge');
+});

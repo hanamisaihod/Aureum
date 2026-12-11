@@ -15,7 +15,7 @@ const {
     HORIZON_DURATION_BANDS
 } = require('../js/horizon.js');
 
-const SETTINGS = { weeklyHours: 10, monthlyCash: 8000, maxBonusCapPct: 125, dailySoftCap: 4 };
+const SETTINGS = { weeklyHours: 10, monthlyCash: 8000, maxBonusCapPct: 125 };
 
 function workLog(day, points, hours = 1, extra = {}) {
     return {

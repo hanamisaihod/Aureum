@@ -4057,6 +4057,9 @@ function _constellationBindStatic() {
             _constellationClearHold(true);
             _constellationCancelReparent();
         });
+        // Esc on the canvas itself leaves Constellation (layered: any open
+        // modal / drawer / tether drag consumes the key first).
+        window.addEventListener('keydown', _constellationOnWindowKeyDown);
     }
 
     // Paste must work while merely *viewing* a node, so listen on the document
@@ -4089,11 +4092,86 @@ function _constellationOnDocumentClick(event) {
     menu.classList.add('hidden');
 }
 
+/** An Escape consumed by a Constellation layer must never reach the exit path. */
+function _constellationConsumeEscape(event) {
+    if (!event) return;
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    if (typeof event.stopPropagation === 'function') event.stopPropagation();
+}
+
+/** True while the full-bleed Constellation canvas owns the screen. */
+function _constellationViewOpen() {
+    if (typeof document === 'undefined') return false;
+    const view = (typeof $ === 'function') ? $('view-constellation') : null;
+    return Boolean(view && view.classList && !view.classList.contains('hidden'));
+}
+
+/**
+ * Esc typed into a text field belongs to that field, never to the canvas: node
+ * field-note inputs, the HUD filter and any contenteditable host keep their own
+ * Escape so typing is never interrupted.
+ */
+function _constellationEscapeFromTextField(event) {
+    if (typeof document === 'undefined') return false;
+    const active = document.activeElement;
+    const target = (event && event.target) || null;
+    const nodes = [];
+    if (active && active !== document.body) nodes.push(active);
+    if (target && target !== document.body && target !== active) nodes.push(target);
+    return nodes.some(node => {
+        if (!node || !node.tagName) return false;
+        const tag = String(node.tagName).toLowerCase();
+        if (tag === 'textarea') return true;
+        if (tag === 'input') {
+            const type = String(node.type || 'text').toLowerCase();
+            return ['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image'].indexOf(type) === -1;
+        }
+        if (node.isContentEditable === true) return true;
+        return typeof node.closest === 'function' && Boolean(node.closest('[contenteditable]'));
+    });
+}
+
+/**
+ * Closes the innermost open Constellation layer, in stacking order:
+ * tether / re-parent drag → dialogs → node editor modal → field-note drawer →
+ * open node. Returns true when a layer consumed the Escape.
+ */
+function _constellationDismissTopLayer() {
+    if (constellationState.reparent || constellationState.hold) {
+        _constellationClearHold(true);
+        _constellationCancelReparent();
+        return true;
+    }
+    const imageModal = (typeof $ === 'function') ? $('constellation-image-modal') : null;
+    if (imageModal && !imageModal.classList.contains('hidden')) {
+        closeConstellationImage();
+        return true;
+    }
+    if (_constellationCloseConfirmWithoutChoice()) return true;
+    if (constellationState.promptResolver) {
+        constellationCancelPrompt();
+        return true;
+    }
+    if (constellationState.editDraft) {
+        constellationCancelEdit();
+        return true;
+    }
+    if (constellationState.focusModeId) {
+        constellationExitFocus();
+        return true;
+    }
+    if (constellationState.selectedNodeId) {
+        closeConstellationDrawer();
+        return true;
+    }
+    return false;
+}
+
 function _constellationOnKeyDown(event) {
     if (!event) return;
     // Escape always cancels a pending hold or an armed re-parent gesture.
     if (event.key === 'Escape' && (constellationState.reparent || constellationState.hold)) {
-        event.preventDefault();
+        _constellationConsumeEscape(event);
         _constellationClearHold(true);
         _constellationCancelReparent();
         return;
@@ -4107,24 +4185,56 @@ function _constellationOnKeyDown(event) {
     if (event.key !== 'Escape') return;
     const imageModal = (typeof $ === 'function') ? $('constellation-image-modal') : null;
     if (imageModal && !imageModal.classList.contains('hidden')) {
+        _constellationConsumeEscape(event);
         closeConstellationImage();
         return;
     }
-    if (_constellationCloseConfirmWithoutChoice()) return;
+    if (_constellationCloseConfirmWithoutChoice()) {
+        _constellationConsumeEscape(event);
+        return;
+    }
     if (constellationState.promptResolver) {
+        _constellationConsumeEscape(event);
         constellationCancelPrompt();
         return;
     }
     // Escape discards the draft first, then dismisses Focus Mode panels.
     if (constellationState.editDraft) {
+        _constellationConsumeEscape(event);
         constellationCancelEdit();
         return;
     }
     if (constellationState.focusModeId) {
+        _constellationConsumeEscape(event);
         constellationExitFocus();
         return;
     }
-    if (constellationState.selectedNodeId) closeConstellationDrawer();
+    if (constellationState.selectedNodeId) {
+        _constellationConsumeEscape(event);
+        closeConstellationDrawer();
+    }
+}
+
+/**
+ * Esc on the bare canvas exits Constellation and returns to the tab that opened
+ * it. Every Escape that belongs to a modal, draft, field-note drawer or tether
+ * drag is consumed earlier by `_constellationOnKeyDown` (stopPropagation), so
+ * this window listener only fires for an Escape meant to leave the map.
+ */
+function _constellationOnWindowKeyDown(event) {
+    if (!event || event.key !== 'Escape') return;
+    if (event.defaultPrevented) return;
+    if (!_constellationViewOpen()) return;
+    // Defence in depth: if the document handler never saw this key (unbound,
+    // or the event originated on window) still close the top layer first.
+    if (_constellationDismissTopLayer()) {
+        _constellationConsumeEscape(event);
+        return;
+    }
+    // Never tear the map down while the operator is typing in a field.
+    if (_constellationEscapeFromTextField(event)) return;
+    _constellationConsumeEscape(event);
+    constellationExit();
 }
 
 
@@ -4866,7 +4976,13 @@ if (typeof module !== 'undefined' && module.exports) {
         constellationPlanUpdates,
         constellationNodeMatches,
         constellationFormatDate,
-        constellationDataUrlBytes
+        constellationDataUrlBytes,
+        // Esc navigation seam (deep-link / layered dismissal unit tests).
+        constellationState,
+        _constellationOnKeyDown,
+        _constellationOnWindowKeyDown,
+        _constellationDismissTopLayer,
+        _constellationEscapeFromTextField
     };
 }
 

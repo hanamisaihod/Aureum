@@ -400,6 +400,8 @@ async function initAndRecoverMyPomoState(){
         if(snapshot&&snapshot.exists){
             const data=snapshot.data||{};
             userSettings={...userSettings,...data};
+            // Retired daily work cap — tolerate the legacy field, never keep it.
+            if('dailySoftCap' in userSettings)delete userSettings.dailySoftCap;
             try{
                 if(userSettings.pomoFocus)localStorage.setItem('aureum_pomo_focus',userSettings.pomoFocus);
                 if(userSettings.pomoShort)localStorage.setItem('aureum_pomo_short',userSettings.pomoShort);

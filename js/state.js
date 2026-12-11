@@ -40,7 +40,6 @@ let userSettings = {
     role: 'illustrator',
     monthlyCash: 8000,
     weeklyHours: 10,
-    dailySoftCap: 4,
     maxBonusCapPct: 125,
     pomoFocus: _cachedFocus,
     pomoShort: _cachedShort,

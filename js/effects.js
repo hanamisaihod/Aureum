@@ -71,14 +71,14 @@ function applyThemeToBody(t){
 function applyCursorToBody(c){document.body.setAttribute('data-cursor',c||'default')}
 
 function applyDynamicAvatarGlow(el,hours){
-    const softCap=userSettings.dailySoftCap||4;
+    // Purely decorative warmth: cool dawn → aureate full glow at 4h of focus.
     if(hours<=0){el.style.boxShadow="0 0 0 2px rgba(100, 116, 139, 0.4)";el.style.opacity="0.75";return}
     el.style.opacity="1";
     if(hours<2.0){
         const p=hours/2.0,r=Math.round(59*p),g=Math.round(130*p+100*(1-p)),b=246,blur=Math.round(10+p*12);
         el.style.boxShadow=`0 0 ${blur}px ${Math.round(2+p*4)}px rgba(${r}, ${g}, ${b}, ${0.5+p*0.35})`;
-    }else if(hours<softCap){
-        const p=(hours-2.0)/(softCap-2.0),r=Math.round(16+(245-16)*p),g=Math.round(185+(158-185)*p),b=Math.round(129+(11-129)*p),blur=Math.round(20+p*8);
+    }else if(hours<4.0){
+        const p=(hours-2.0)/2,r=Math.round(16+(245-16)*p),g=Math.round(185+(158-185)*p),b=Math.round(129+(11-129)*p),blur=Math.round(20+p*8);
         el.style.boxShadow=`0 0 ${blur}px ${Math.round(4+p*3)}px rgba(${r}, ${g}, ${b}, ${0.75+p*0.2})`;
     }else{
         el.style.boxShadow="0 0 28px 8px rgba(245, 158, 11, 0.95)";

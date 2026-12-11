@@ -80,7 +80,7 @@ function createQuickLogContext() {
         firebase: { firestore: { FieldValue: { serverTimestamp: () => 'SERVER_TS' } } },
         loggedInUser: 'North',
         viewedUser: 'North',
-        userSettings: { monthlyCash: 8000, weeklyHours: 10, maxBonusCapPct: 125, dailySoftCap: 4, unloggedFocusSecs: 0 },
+        userSettings: { monthlyCash: 8000, weeklyHours: 10, maxBonusCapPct: 125, unloggedFocusSecs: 0 },
         currentRawLogsCache: [],
         currentTodayHoursLogged: 0,
         getLogDate: log => (log && log.timestamp) || new Date(),
@@ -205,8 +205,9 @@ test('quick-log rejects an empty box and logs quality before effort', async () =
     assert.equal(work.user, 'North');
     assert.equal(work.role, 'illustrator');
     assert.equal(work.hours, 0.5);
-    assert.equal(work.normalHours, 0.5);
-    assert.equal(work.overCapHours, 0);
+    // No daily cap means no normal/over-cap split on the payload.
+    assert.ok(!('normalHours' in work));
+    assert.ok(!('overCapHours' in work));
     assert.equal(work.results, 5); // Quality
     assert.equal(work.effort, 2); // Effort
     assert.ok(Math.abs(work.points - 1.75) < 1e-9); // avg(5, 2) × 0.5h

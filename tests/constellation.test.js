@@ -41,7 +41,11 @@ const {
     CONSTELLATION_CARD_HEIGHT,
     CONSTELLATION_HOLD_GRACE_MS,
     CONSTELLATION_HOLD_TOTAL_MS,
-    CONSTELLATION_HOLD_FILL_MS
+    CONSTELLATION_HOLD_FILL_MS,
+    constellationState,
+    _constellationOnKeyDown,
+    _constellationOnWindowKeyDown,
+    _constellationEscapeFromTextField
 } = require('../js/constellation.js');
 
 function node(id, parentId = null, extra = {}) {
@@ -653,4 +657,187 @@ test('a deeper branch dropped on a T1 root adopts that root, never its parent', 
     assert.equal(constellationPlanReparent(nodes, 't2', 't4').valid, false);
 });
 
+
+// ---------------------------------------------------------------------------
+// ESC NAVIGATION — layered dismissal inside the map vs. leaving the map
+// ---------------------------------------------------------------------------
+
+/** Minimal DOM + router stub so the Esc handlers can run headless. */
+function constellationDomHarness() {
+    const exits = [];
+    const previous = { document: global.document, $: global.$, switchTab: global.switchTab };
+    const element = hidden => ({
+        classList: {
+            contains: name => Boolean(hidden) && name === 'hidden',
+            add() {},
+            remove() {},
+            toggle() {}
+        },
+        style: {},
+        setAttribute() {},
+        removeAttribute() {},
+        addEventListener() {},
+        appendChild() {},
+        querySelector: () => null,
+        querySelectorAll: () => []
+    });
+    const body = { tagName: 'BODY' };
+    const view = element(false); // the full-bleed canvas is open
+    const doc = {
+        body,
+        activeElement: body,
+        getElementById: () => null,
+        querySelector: () => null,
+        addEventListener() {},
+        fonts: null
+    };
+    global.document = doc;
+    global.$ = id => (id === 'view-constellation' ? view : element(true));
+    global.switchTab = tab => { exits.push(tab); };
+    return {
+        exits,
+        document: doc,
+        view,
+        restore() {
+            global.document = previous.document;
+            global.$ = previous.$;
+            global.switchTab = previous.switchTab;
+        }
+    };
+}
+
+function escapeEvent(target) {
+    const event = {
+        key: 'Escape',
+        target,
+        defaultPrevented: false,
+        prevented: 0,
+        stopped: 0,
+        preventDefault() { event.prevented += 1; event.defaultPrevented = true; },
+        stopPropagation() { event.stopped += 1; }
+    };
+    return event;
+}
+
+/** Clears every layered sub-state the Esc handlers inspect. */
+function resetConstellationLayers() {
+    constellationState.editDraft = null;
+    constellationState.focusModeId = null;
+    constellationState.selectedNodeId = null;
+    constellationState.reparent = null;
+    constellationState.hold = null;
+    constellationState.promptResolver = null;
+    constellationState.confirmResolver = null;
+}
+
+test('Esc on the bare Constellation canvas exits to the tab that opened it', () => {
+    const harness = constellationDomHarness();
+    try {
+        resetConstellationLayers();
+        const event = escapeEvent(harness.document.body);
+
+        _constellationOnWindowKeyDown(event);
+
+        assert.equal(event.prevented, 1, 'the exit key is claimed');
+        assert.deepEqual(harness.exits, [CONSTELLATION_DEFAULT_TAB]);
+        assert.notEqual(harness.exits[0], 'constellation', 'never re-enters the map');
+    } finally {
+        resetConstellationLayers();
+        harness.restore();
+    }
+});
+
+test('Esc typed in a Constellation field never exits the map', () => {
+    const harness = constellationDomHarness();
+    try {
+        resetConstellationLayers();
+        const input = { tagName: 'INPUT', type: 'text', isContentEditable: false, closest: () => null };
+        harness.document.activeElement = input;
+        const event = escapeEvent(input);
+
+        _constellationOnWindowKeyDown(event);
+
+        assert.deepEqual(harness.exits, [], 'the keystroke belongs to the field');
+        assert.equal(event.prevented, 0);
+    } finally {
+        resetConstellationLayers();
+        harness.restore();
+    }
+});
+
+test('the text-field guard covers inputs, textareas and contenteditable hosts', () => {
+    const harness = constellationDomHarness();
+    try {
+        const check = node => {
+            harness.document.activeElement = node;
+            return _constellationEscapeFromTextField({ target: node });
+        };
+        assert.equal(check({ tagName: 'INPUT', type: 'text' }), true);
+        assert.equal(check({ tagName: 'TEXTAREA' }), true);
+        assert.equal(check({ tagName: 'DIV', isContentEditable: true }), true);
+        assert.equal(check({ tagName: 'SPAN', isContentEditable: false, closest: sel => (sel === '[contenteditable]' ? {} : null) }), true);
+        assert.equal(check({ tagName: 'INPUT', type: 'checkbox' }), false);
+        assert.equal(check({ tagName: 'BUTTON' }), false);
+        assert.equal(check(harness.document.body), false);
+    } finally {
+        harness.restore();
+    }
+});
+
+test('Esc inside the node editor closes only the form and keeps the map open', () => {
+    const harness = constellationDomHarness();
+    try {
+        resetConstellationLayers();
+        const titleInput = { tagName: 'INPUT', type: 'text', isContentEditable: false, closest: () => null };
+        harness.document.activeElement = titleInput;
+        constellationState.editDraft = { title: 'Draft', checklist: [] };
+        constellationState.selectedNodeId = 'node_1';
+        const event = escapeEvent(titleInput);
+
+        _constellationOnWindowKeyDown(event);
+
+        assert.equal(constellationState.editDraft, null, 'the draft is discarded');
+        assert.deepEqual(harness.exits, [], 'the canvas stays open');
+        assert.equal(event.stopped, 1);
+    } finally {
+        resetConstellationLayers();
+        harness.restore();
+    }
+});
+
+test('a layer consumed by the document handler stops the Escape before the exit path', () => {
+    const harness = constellationDomHarness();
+    try {
+        resetConstellationLayers();
+        constellationState.editDraft = { title: 'Draft', checklist: [] };
+        constellationState.selectedNodeId = 'node_1';
+        const event = escapeEvent(harness.document.body);
+
+        _constellationOnKeyDown(event);
+
+        assert.equal(constellationState.editDraft, null);
+        assert.ok(event.stopped >= 1, 'stopPropagation keeps the window exit handler out of it');
+        assert.deepEqual(harness.exits, []);
+    } finally {
+        resetConstellationLayers();
+        harness.restore();
+    }
+});
+
+test('the Esc exit handler ignores other keys and a closed map', () => {
+    const harness = constellationDomHarness();
+    try {
+        resetConstellationLayers();
+        _constellationOnWindowKeyDown({ key: 'Enter', target: harness.document.body });
+        assert.deepEqual(harness.exits, []);
+
+        // Hide the canvas: nothing may be exited.
+        global.$ = () => ({ classList: { contains: () => true, add() {}, remove() {}, toggle() {} } });
+        _constellationOnWindowKeyDown(escapeEvent(harness.document.body));
+        assert.deepEqual(harness.exits, []);
+    } finally {
+        resetConstellationLayers();
+        harness.restore();
+    }
+});
 

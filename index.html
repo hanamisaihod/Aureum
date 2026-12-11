@@ -14,8 +14,8 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
-    <link rel="stylesheet" href="css/themes.css?v=2.1.5">
-    <link rel="stylesheet" href="css/styles.css?v=2.1.5">
+    <link rel="stylesheet" href="css/themes.css?v=2.1.6">
+    <link rel="stylesheet" href="css/styles.css?v=2.1.6">
 </head>
 <body data-theme="gold" data-cursor="default" class="p-3 sm:p-4 md:p-6 relative min-h-screen">
     <div id="bg-pattern-layer" class="fixed inset-0 pointer-events-none z-[-1] transition-all duration-300"></div>
@@ -108,7 +108,7 @@
                                 <span id="hud-thermostat-badge-north" aria-live="polite" class="text-[10px] font-black px-2 py-0.5 rounded-full border whitespace-nowrap bg-slate-800/80 text-slate-400 border-slate-600 border-dashed">—</span>
                                 <span class="hud-info-glyph" aria-hidden="true">i</span>
                             </button>
-                            <span id="hud-hours-north" class="text-[10px] font-mono font-bold text-slate-400 whitespace-nowrap">0.0/4.0h</span>
+                            <span id="hud-hours-north" class="text-[10px] font-mono font-bold text-slate-400 whitespace-nowrap">0.0h</span>
                         </div>
                     </div>
                 </div>
@@ -139,7 +139,7 @@
                                 <span id="hud-thermostat-badge-cream" aria-live="polite" class="text-[10px] font-black px-2 py-0.5 rounded-full border whitespace-nowrap bg-slate-800/80 text-slate-400 border-slate-600 border-dashed">—</span>
                                 <span class="hud-info-glyph" aria-hidden="true">i</span>
                             </button>
-                            <span id="hud-hours-cream" class="text-[10px] font-mono font-bold text-slate-400 whitespace-nowrap">0.0/4.0h</span>
+                            <span id="hud-hours-cream" class="text-[10px] font-mono font-bold text-slate-400 whitespace-nowrap">0.0h</span>
                         </div>
                     </div>
                 </div>
@@ -177,7 +177,6 @@
                             <div class="flex items-center justify-between gap-2 flex-wrap">
                                 <span class="text-xs uppercase tracking-wider text-slate-300 font-bold">Allowance</span>
                                 <div class="flex items-center gap-1.5 flex-wrap">
-                                    <span id="allowance-yield-pill" class="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">⚡ Standard</span>
                                     <span id="allowance-tier-pill" class="text-[10px] font-extrabold px-2 py-0.5 rounded bg-slate-800/80 text-slate-400 border border-slate-700" title="Monthly chore hours unlock an allowance multiplier">🧹 Tier 0 · +0%</span>
                                 </div>
                             </div>
@@ -242,19 +241,10 @@
                         </div>
                     </div>
 
-                    <div class="card p-6 rounded-2xl flex flex-col justify-between text-center md:text-left min-h-[145px]">
-                        <div>
-                            <span class="text-xs uppercase tracking-wider text-slate-300 font-bold">Work Cap</span>
-                            <div class="text-3xl font-extrabold theme-accent-text mt-1" id="today-hours-label">0.0 / 4.0 hrs</div>
-                            <div class="relative w-full bg-slate-900/80 h-3 rounded-full mt-3 overflow-hidden border border-slate-700/60 p-0.5">
-                                <div class="absolute left-1/2 top-0 bottom-0 w-0.5 bg-amber-400/60 z-10 pointer-events-none" title="2.0h Daily Baseline"></div>
-                                <div id="daily-bar" class="theme-accent-bg h-full rounded-full transition-all duration-700"></div>
-                            </div>
-                        </div>
-                        <div class="flex justify-between items-center text-xs pt-3 border-t border-slate-800/80 mt-2">
-                            <span id="daily-cap-status" class="text-slate-400 font-medium">4.0 hrs remaining today</span>
-                            <span id="milestone-2h-badge" class="text-[10px] font-semibold text-slate-500">2.0h Base</span>
-                        </div>
+                    <div class="card p-6 rounded-2xl flex flex-col items-center md:items-start justify-center gap-1.5 text-center md:text-left min-h-[145px]">
+                        <span class="text-xs uppercase tracking-wider text-slate-300 font-bold">Today</span>
+                        <div class="text-3xl font-extrabold theme-accent-text" id="today-hours-label">0.0 hrs</div>
+                        <p id="today-sessions-label" class="text-xs text-slate-400 font-medium">No sessions logged yet</p>
                     </div>
 
                     <div class="card p-6 rounded-2xl flex items-center justify-between gap-6 min-h-[145px]">
@@ -331,13 +321,8 @@
                     <!-- RIGHT COLUMN: INLINE QUICK-LOG CARD (TOP) + TASKS / TODO CARD (BOTTOM) (~35% WIDTH) -->
                     <div id="crucible-right-col" class="crucible-right-stack flex flex-col gap-6 h-full min-w-0">
                         <div id="work-form-card" class="card p-4 sm:p-5 rounded-2xl flex flex-col gap-3 shrink-0">
-                            <div class="flex items-center justify-between gap-2 flex-wrap">
-                                <div class="flex items-center gap-2 flex-wrap min-w-0">
-                                    <h2 class="text-lg sm:text-xl font-black text-slate-100 flex items-center gap-2"><span>⚡</span> <span>Quick Log</span></h2>
-                                    <div id="work-form-softcap-notice" class="hidden text-xs text-amber-300 font-bold flex items-center gap-1">
-                                        <span>🍵 Soft Cap Active</span>
-                                    </div>
-                                </div>
+                            <div class="flex items-center gap-2 flex-wrap min-w-0">
+                                <h2 class="text-lg sm:text-xl font-black text-slate-100 flex items-center gap-2"><span>⚡</span> <span>Quick Log</span></h2>
                             </div>
 
                             <form id="quick-log-form" onsubmit="submitQuickLog(event)" class="space-y-3" autocomplete="off">
@@ -1019,14 +1004,6 @@
                                 </div>
                             </div>
                             <div>
-                                <label class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">Daily Soft Cap (Hours)</label>
-                                <div class="flex items-center bg-slate-900/80 border border-slate-700 rounded-xl overflow-hidden">
-                                    <button type="button" onmousedown="startHold('value', 'setting-daily-soft-cap', -1, 0.5, 1, 16, event)" ontouchstart="startHold('value', 'setting-daily-soft-cap', -1, 0.5, 1, 16, event)" class="goals-step-btn px-4 py-2 bg-slate-800 text-slate-200 font-bold select-none" disabled>-</button>
-                                    <input type="number" id="setting-daily-soft-cap" min="1" max="16" step="0.5" required disabled readonly onwheel="this.blur()" autocomplete="off" class="w-full text-center bg-transparent py-2 text-sm text-white font-mono font-bold focus:outline-none [appearance:textfield]">
-                                    <button type="button" onmousedown="startHold('value', 'setting-daily-soft-cap', 1, 0.5, 1, 16, event)" ontouchstart="startHold('value', 'setting-daily-soft-cap', 1, 0.5, 1, 16, event)" class="goals-step-btn px-4 py-2 bg-slate-800 text-slate-200 font-bold select-none" disabled>+</button>
-                                </div>
-                            </div>
-                            <div>
                                 <label class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">Max Bonus Cap (%)</label>
                                 <div class="flex items-center bg-slate-900/80 border border-slate-700 rounded-xl overflow-hidden">
                                     <button type="button" onmousedown="startHold('value', 'setting-bonus-cap', -1, 5, 100, 300, event)" ontouchstart="startHold('value', 'setting-bonus-cap', -1, 5, 100, 300, event)" class="goals-step-btn px-4 py-2 bg-slate-800 text-slate-200 font-bold select-none" disabled>-</button>
@@ -1167,26 +1144,26 @@
     </div>
 
     <!-- APPLICATION MODULES -->
-    <script src="js/config.js?v=2.1.5"></script>
-    <script src="js/state.js?v=2.1.5"></script>
-    <script src="js/utils.js?v=2.1.5"></script>
-    <script src="js/firestore.js?v=2.1.5"></script>
-    <script src="js/choreMultiplier.js?v=2.1.5"></script>
-    <script src="js/effects.js?v=2.1.5"></script>
-    <script src="js/audio.js?v=2.1.5"></script>
-    <script src="js/thermostat.js?v=2.1.5"></script>
-    <script src="js/insights.js?v=2.1.5"></script>
-    <script src="js/badges.js?v=2.1.5"></script>
-    <script src="js/todos.js?v=2.1.5"></script>
-    <script src="js/pomodoro.js?v=2.1.5"></script>
-    <script src="js/charts.js?v=2.1.5"></script>
-    <script src="js/journal.js?v=2.1.5"></script>
-    <script src="js/horizon.js?v=2.1.5"></script>
-    <script src="js/ledger.js?v=2.1.5"></script>
-    <script src="js/quickLog.js?v=2.1.5"></script>
-    <script src="js/receipt.js?v=2.1.5"></script>
-    <script src="js/settings.js?v=2.1.5"></script>
-    <script src="js/constellation.js?v=2.1.5"></script>
-    <script src="js/app.js?v=2.1.5"></script>
+    <script src="js/config.js?v=2.1.6"></script>
+    <script src="js/state.js?v=2.1.6"></script>
+    <script src="js/utils.js?v=2.1.6"></script>
+    <script src="js/firestore.js?v=2.1.6"></script>
+    <script src="js/choreMultiplier.js?v=2.1.6"></script>
+    <script src="js/effects.js?v=2.1.6"></script>
+    <script src="js/audio.js?v=2.1.6"></script>
+    <script src="js/thermostat.js?v=2.1.6"></script>
+    <script src="js/insights.js?v=2.1.6"></script>
+    <script src="js/badges.js?v=2.1.6"></script>
+    <script src="js/todos.js?v=2.1.6"></script>
+    <script src="js/pomodoro.js?v=2.1.6"></script>
+    <script src="js/charts.js?v=2.1.6"></script>
+    <script src="js/journal.js?v=2.1.6"></script>
+    <script src="js/horizon.js?v=2.1.6"></script>
+    <script src="js/ledger.js?v=2.1.6"></script>
+    <script src="js/quickLog.js?v=2.1.6"></script>
+    <script src="js/receipt.js?v=2.1.6"></script>
+    <script src="js/settings.js?v=2.1.6"></script>
+    <script src="js/constellation.js?v=2.1.6"></script>
+    <script src="js/app.js?v=2.1.6"></script>
 </body>
 </html>

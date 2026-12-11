@@ -50,20 +50,17 @@ async function lockGoalsTargets(){
     if(loggedInUser===viewedUser){
         const mc=parseFloat($('setting-monthly-cash')?.value);
         const wh=parseFloat($('setting-weekly-hrs')?.value);
-        const sc=parseFloat($('setting-daily-soft-cap')?.value);
         const bc=parseFloat($('setting-bonus-cap')?.value);
         if(!isNaN(mc)&&mc>0)userSettings.monthlyCash=mc;
         if(!isNaN(wh)&&wh>0)userSettings.weeklyHours=wh;
-        if(!isNaN(sc)&&sc>0)userSettings.dailySoftCap=sc;
         if(!isNaN(bc)&&bc>=100)userSettings.maxBonusCapPct=bc;
         if(duoPresenceData[loggedInUser]){
-            duoPresenceData[loggedInUser].settings={...(duoPresenceData[loggedInUser].settings||{}),monthlyCash:userSettings.monthlyCash,weeklyHours:userSettings.weeklyHours,dailySoftCap:userSettings.dailySoftCap,maxBonusCapPct:userSettings.maxBonusCapPct};
+            duoPresenceData[loggedInUser].settings={...(duoPresenceData[loggedInUser].settings||{}),monthlyCash:userSettings.monthlyCash,weeklyHours:userSettings.weeklyHours,maxBonusCapPct:userSettings.maxBonusCapPct};
         }
         try{
             await db.collection('settings').doc(loggedInUser).set({
                 monthlyCash:userSettings.monthlyCash,
                 weeklyHours:userSettings.weeklyHours,
-                dailySoftCap:userSettings.dailySoftCap,
                 maxBonusCapPct:userSettings.maxBonusCapPct
             },{merge:true});
         }catch(e){}
@@ -80,7 +77,6 @@ async function lockGoalsTargets(){
 function resetGoalsTargetsToSaved(){
     if($('setting-monthly-cash'))$('setting-monthly-cash').value=userSettings.monthlyCash||8000;
     if($('setting-weekly-hrs'))$('setting-weekly-hrs').value=userSettings.weeklyHours||10;
-    if($('setting-daily-soft-cap'))$('setting-daily-soft-cap').value=userSettings.dailySoftCap||4;
     if($('setting-bonus-cap'))$('setting-bonus-cap').value=userSettings.maxBonusCapPct||125;
     playTone('delete');
     showToast({title:'↺ Values Reverted',subtitle:'Restored Goals & Targets to last saved values.',icon:'🛡️',tier:'silver',duration:2500});
@@ -352,7 +348,6 @@ function updateSettingsUI(){
     if(goalsTargetsLocked){
         $('setting-monthly-cash').value=userSettings.monthlyCash;
         $('setting-weekly-hrs').value=userSettings.weeklyHours;
-        $('setting-daily-soft-cap').value=userSettings.dailySoftCap||4;
         $('setting-bonus-cap').value=userSettings.maxBonusCapPct;
     }
     if($('setting-pomo-sound'))$('setting-pomo-sound').value=userSettings.pomoSound||'zen_bowl';
@@ -390,7 +385,6 @@ async function saveAllForgeSettings(e){
     userSettings.role=loggedInUser==='Cream'?'author':'illustrator';
     userSettings.monthlyCash=parseFloat($('setting-monthly-cash').value)||userSettings.monthlyCash||8000;
     userSettings.weeklyHours=parseFloat($('setting-weekly-hrs').value)||userSettings.weeklyHours||10;
-    userSettings.dailySoftCap=parseFloat($('setting-daily-soft-cap').value)||userSettings.dailySoftCap||4;
     userSettings.maxBonusCapPct=parseFloat($('setting-bonus-cap').value)||userSettings.maxBonusCapPct||125;
     if($('setting-pomo-sound'))userSettings.pomoSound=$('setting-pomo-sound').value||'zen_bowl';
     if($('setting-pomo-repeats'))userSettings.pomoSoundRepeats=parseInt($('setting-pomo-repeats').value)||3;
